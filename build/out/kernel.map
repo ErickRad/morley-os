@@ -1,0 +1,481 @@
+
+Discarded input sections
+
+ .literal       0x0000000000000000        0x0 build/obj/kernel/kernelMain.o
+ .data          0x0000000000000000        0x0 build/obj/kernel/kernelMain.o
+ .comment       0x0000000000000000       0x30 build/obj/kernel/kernelMain.o
+ .xtensa.info   0x0000000000000000       0x38 build/obj/kernel/kernelMain.o
+ .xt.lit        0x0000000000000000       0x18 build/obj/kernel/kernelMain.o
+ .xt.prop       0x0000000000000000       0x78 build/obj/kernel/kernelMain.o
+ .group         0x0000000000000000       0x20 build/obj/kernel/scheduler.o
+ .group         0x0000000000000000       0x20 build/obj/kernel/scheduler.o
+ .literal       0x0000000000000000        0x0 build/obj/kernel/scheduler.o
+ .literal.startup
+                0x0000000000000000        0x0 build/obj/kernel/scheduler.o
+ .text.startup  0x0000000000000000       0x10 build/obj/kernel/scheduler.o
+ .ctors         0x0000000000000000        0x4 build/obj/kernel/scheduler.o
+ .comment       0x0000000000000000       0x30 build/obj/kernel/scheduler.o
+ .xtensa.info   0x0000000000000000        0x0 build/obj/kernel/scheduler.o
+ .xt.lit        0x0000000000000000       0x58 build/obj/kernel/scheduler.o
+ .xt.prop       0x0000000000000000      0x3e4 build/obj/kernel/scheduler.o
+ .literal       0x0000000000000000        0x0 build/obj/kernel/kernelHeap.o
+ .literal.startup
+                0x0000000000000000        0x0 build/obj/kernel/kernelHeap.o
+ .data          0x0000000000000000        0x0 build/obj/kernel/kernelHeap.o
+ .text.startup  0x0000000000000000       0x10 build/obj/kernel/kernelHeap.o
+ .ctors         0x0000000000000000        0x4 build/obj/kernel/kernelHeap.o
+ .comment       0x0000000000000000       0x30 build/obj/kernel/kernelHeap.o
+ .xtensa.info   0x0000000000000000        0x0 build/obj/kernel/kernelHeap.o
+ .xt.lit        0x0000000000000000       0x30 build/obj/kernel/kernelHeap.o
+ .xt.prop       0x0000000000000000      0x1ec build/obj/kernel/kernelHeap.o
+ .literal       0x0000000000000000        0x0 build/obj/kernel/interruptCore.o
+ .data          0x0000000000000000        0x0 build/obj/kernel/interruptCore.o
+ .comment       0x0000000000000000       0x30 build/obj/kernel/interruptCore.o
+ .xtensa.info   0x0000000000000000        0x0 build/obj/kernel/interruptCore.o
+ .xt.lit        0x0000000000000000        0x8 build/obj/kernel/interruptCore.o
+ .xt.prop       0x0000000000000000       0x30 build/obj/kernel/interruptCore.o
+ .literal       0x0000000000000000        0x0 build/obj/kernel/smpControl.o
+ .text          0x0000000000000000       0x62 build/obj/kernel/smpControl.o
+ .data          0x0000000000000000        0x0 build/obj/kernel/smpControl.o
+ .bss           0x0000000000000000        0x0 build/obj/kernel/smpControl.o
+ .debug_frame   0x0000000000000000       0x20 build/obj/kernel/smpControl.o
+ .debug_info    0x0000000000000000      0x216 build/obj/kernel/smpControl.o
+ .debug_abbrev  0x0000000000000000      0x128 build/obj/kernel/smpControl.o
+ .debug_loclists
+                0x0000000000000000       0x71 build/obj/kernel/smpControl.o
+ .debug_aranges
+                0x0000000000000000       0x20 build/obj/kernel/smpControl.o
+ .debug_rnglists
+                0x0000000000000000       0x24 build/obj/kernel/smpControl.o
+ .debug_line    0x0000000000000000      0x162 build/obj/kernel/smpControl.o
+ .debug_str     0x0000000000000000      0x1c3 build/obj/kernel/smpControl.o
+ .debug_line_str
+                0x0000000000000000       0xfa build/obj/kernel/smpControl.o
+ .comment       0x0000000000000000       0x30 build/obj/kernel/smpControl.o
+ .xtensa.info   0x0000000000000000        0x0 build/obj/kernel/smpControl.o
+ .xt.lit        0x0000000000000000        0x8 build/obj/kernel/smpControl.o
+ .xt.prop       0x0000000000000000       0x30 build/obj/kernel/smpControl.o
+ .literal       0x0000000000000000        0x0 build/obj/drivers/uartDriver.o
+ .bss           0x0000000000000000        0x0 build/obj/drivers/uartDriver.o
+ .comment       0x0000000000000000       0x30 build/obj/drivers/uartDriver.o
+ .xtensa.info   0x0000000000000000        0x0 build/obj/drivers/uartDriver.o
+ .xt.lit        0x0000000000000000       0x28 build/obj/drivers/uartDriver.o
+ .xt.prop       0x0000000000000000      0x1c8 build/obj/drivers/uartDriver.o
+ .literal       0x0000000000000000        0x0 build/obj/drivers/timerDriver.o
+ .data          0x0000000000000000        0x0 build/obj/drivers/timerDriver.o
+ .comment       0x0000000000000000       0x30 build/obj/drivers/timerDriver.o
+ .xtensa.info   0x0000000000000000        0x0 build/obj/drivers/timerDriver.o
+ .xt.lit        0x0000000000000000       0x18 build/obj/drivers/timerDriver.o
+ .xt.prop       0x0000000000000000       0x90 build/obj/drivers/timerDriver.o
+ .literal       0x0000000000000000        0x0 build/obj/fs/vfs.o
+ .literal.startup
+                0x0000000000000000        0x0 build/obj/fs/vfs.o
+ .text          0x0000000000000000      0x557 build/obj/fs/vfs.o
+ .data          0x0000000000000000        0x0 build/obj/fs/vfs.o
+ .bss           0x0000000000000000     0x5c0c build/obj/fs/vfs.o
+ .rodata.str1.1
+                0x0000000000000000        0x7 build/obj/fs/vfs.o
+ .text.startup  0x0000000000000000       0x10 build/obj/fs/vfs.o
+ .ctors         0x0000000000000000        0x4 build/obj/fs/vfs.o
+ .debug_frame   0x0000000000000000      0x1cc build/obj/fs/vfs.o
+ .debug_info    0x0000000000000000     0x10e8 build/obj/fs/vfs.o
+ .debug_abbrev  0x0000000000000000      0x4ea build/obj/fs/vfs.o
+ .debug_loclists
+                0x0000000000000000      0x6e6 build/obj/fs/vfs.o
+ .debug_aranges
+                0x0000000000000000       0x28 build/obj/fs/vfs.o
+ .debug_rnglists
+                0x0000000000000000       0x98 build/obj/fs/vfs.o
+ .debug_line    0x0000000000000000     0x110b build/obj/fs/vfs.o
+ .debug_str     0x0000000000000000      0x71b build/obj/fs/vfs.o
+ .debug_line_str
+                0x0000000000000000       0xfe build/obj/fs/vfs.o
+ .comment       0x0000000000000000       0x30 build/obj/fs/vfs.o
+ .xtensa.info   0x0000000000000000        0x0 build/obj/fs/vfs.o
+ .xt.lit        0x0000000000000000       0x58 build/obj/fs/vfs.o
+ .xt.prop       0x0000000000000000      0x4ec build/obj/fs/vfs.o
+ .literal       0x0000000000000000        0x0 build/obj/shell/shell.o
+ .text          0x0000000000000000      0xb9d build/obj/shell/shell.o
+ .data          0x0000000000000000        0x0 build/obj/shell/shell.o
+ .bss           0x0000000000000000      0xd04 build/obj/shell/shell.o
+ .rodata.str1.1
+                0x0000000000000000      0x6a7 build/obj/shell/shell.o
+ .debug_frame   0x0000000000000000      0x310 build/obj/shell/shell.o
+ .debug_info    0x0000000000000000     0x1b7f build/obj/shell/shell.o
+ .debug_abbrev  0x0000000000000000      0x51c build/obj/shell/shell.o
+ .debug_loclists
+                0x0000000000000000      0x676 build/obj/shell/shell.o
+ .debug_aranges
+                0x0000000000000000       0x20 build/obj/shell/shell.o
+ .debug_rnglists
+                0x0000000000000000       0x1c build/obj/shell/shell.o
+ .debug_line    0x0000000000000000     0x15ad build/obj/shell/shell.o
+ .debug_str     0x0000000000000000      0xc07 build/obj/shell/shell.o
+ .debug_line_str
+                0x0000000000000000      0x120 build/obj/shell/shell.o
+ .comment       0x0000000000000000       0x30 build/obj/shell/shell.o
+ .xtensa.info   0x0000000000000000        0x0 build/obj/shell/shell.o
+ .xt.lit        0x0000000000000000       0xa0 build/obj/shell/shell.o
+ .xt.prop       0x0000000000000000      0x894 build/obj/shell/shell.o
+ .iram.text.boot.literal
+                0x0000000000000000        0x0 build/obj/boot/bootAsm.o
+ .text          0x0000000000000000        0x0 build/obj/boot/bootAsm.o
+ .data          0x0000000000000000        0x0 build/obj/boot/bootAsm.o
+ .bss           0x0000000000000000        0x0 build/obj/boot/bootAsm.o
+ .xtensa.info   0x0000000000000000        0x0 build/obj/boot/bootAsm.o
+ .xt.lit        0x0000000000000000        0x8 build/obj/boot/bootAsm.o
+ .xt.prop       0x0000000000000000      0x294 build/obj/boot/bootAsm.o
+
+Memory Configuration
+
+Name             Origin             Length             Attributes
+iram_seg         0x0000000040080000 0x0000000000020000 xrw
+dram_seg         0x000000003ffb0000 0x0000000000030000 rw
+*default*        0x0000000000000000 0xffffffffffffffff
+
+Linker script and memory map
+
+
+.iram.entry     0x0000000040080000        0x4
+                0x0000000040080000                . = ALIGN (0x4)
+ *(.iram.entry)
+ .iram.entry    0x0000000040080000        0x3 build/obj/boot/bootAsm.o
+                0x0000000040080000                _resetVector
+                0x0000000040080004                . = ALIGN (0x4)
+ *fill*         0x0000000040080003        0x1 
+
+.iram.text.boot
+                0x0000000040080004      0x270
+                0x0000000040080004                . = ALIGN (0x4)
+ *(.iram.text.boot)
+ .iram.text.boot
+                0x0000000040080004      0x26d build/obj/boot/bootAsm.o
+                                        0x28d (size before relaxing)
+                0x000000004008010c                _level1InterruptHandler
+                0x0000000040080198                contextSwitchAsm
+                0x00000000400801fc                spinlockAcquireAsm
+                0x000000004008020c                spinlockTryAcquireAsm
+                0x0000000040080220                spinlockReleaseAsm
+                0x000000004008022c                casWordAsm
+                0x0000000040080240                disableIrqReturnState
+                0x0000000040080254                restoreIrqState
+                0x000000004008025c                threadTrampolineAsm
+                0x0000000040080274                . = ALIGN (0x4)
+ *fill*         0x0000000040080271        0x3 
+
+.iram.vectors   0x0000000040080400      0x1dc
+                0x0000000040080400                . = ALIGN (0x400)
+ *(.iram.vectors)
+ .iram.vectors  0x0000000040080400      0x1dc build/obj/boot/bootAsm.o
+                0x0000000040080400                _vectorsStart
+                0x0000000040080580                _kernelExceptionVector
+                0x00000000400805c0                _userExceptionVector
+
+.iram.text      0x00000000400805dc        0x0
+                0x00000000400805dc                . = ALIGN (0x4)
+ *(.iram.text)
+ *(.iram.text.*)
+                0x00000000400805dc                . = ALIGN (0x4)
+
+.rodata         0x00000000400805dc       0xa4
+                0x00000000400805dc                . = ALIGN (0x4)
+ *(.rodata)
+ .rodata        0x00000000400805dc       0x14 build/obj/kernel/scheduler.o
+ *(.rodata.*)
+ .rodata.str1.1
+                0x00000000400805f0        0xb build/obj/kernel/kernelMain.o
+ .rodata.str1.1
+                0x00000000400805fb       0x6e build/obj/kernel/scheduler.o
+                                         0x75 (size before relaxing)
+ .rodata.str1.1
+                0x0000000040080669       0x14 build/obj/drivers/uartDriver.o
+ *(.literal)
+ *(.literal.*)
+ *fill*         0x000000004008067d        0x3 
+ .literal._ZN16IrqSafeLockGuardC5ER8Spinlock
+                0x0000000040080680        0x0 build/obj/kernel/scheduler.o
+ .literal._ZN16IrqSafeLockGuardD5Ev
+                0x0000000040080680        0x0 build/obj/kernel/scheduler.o
+                0x0000000040080680                . = ALIGN (0x4)
+
+.text           0x0000000040080680      0xaf5
+ .text          0x0000000040080680       0x59 build/obj/kernel/kernelMain.o
+                                         0x75 (size before relaxing)
+                0x0000000040080694                kernelBootCore0
+                0x00000000400806b4                kernelBootCore1
+ *fill*         0x00000000400806d9        0x3 
+ .text          0x00000000400806dc      0x56c build/obj/kernel/scheduler.o
+                0x00000000400806e0                _ZN9Scheduler4initEv
+                0x0000000040080710                _ZN9Scheduler12createThreadEPKcPFvPvES2_mmm
+                0x0000000040080804                _ZN9Scheduler19currentThreadOnCoreEm
+                0x0000000040080824                _ZN9Scheduler11currentTickEv
+                0x000000004008083c                _ZN9Scheduler21selectNextReadyThreadEm
+                0x00000000400808d0                _ZN9Scheduler20applyAgingToAllReadyEv
+                0x0000000040080914                _ZN9Scheduler18onTimerTickFromIsrEP13ThreadContextm
+                0x0000000040080a1c                _ZN9Scheduler5yieldEv
+                0x0000000040080a4c                _ZN9Scheduler10sleepTicksEm
+                0x0000000040080aa8                _ZN9Scheduler17exitCurrentThreadEv
+                0x0000000040080b50                _ZN9Scheduler11listThreadsEv
+                0x0000000040080c38                _ZN9Scheduler25startSchedulingOnThisCoreEv
+                0x0000000040080c40                threadExitTrampolineC
+ .text          0x0000000040080c48      0x209 build/obj/kernel/kernelHeap.o
+                0x0000000040080c70                kernelHeapInit
+                0x0000000040080ca0                kernelHeapAlloc
+                0x0000000040080d54                kernelHeapFree
+                0x0000000040080dd8                kernelHeapFreeBytes
+                0x0000000040080e28                kernelHeapUsedBytes
+ *fill*         0x0000000040080e51        0x3 
+ .text          0x0000000040080e54       0x31 build/obj/kernel/interruptCore.o
+                0x0000000040080e5c                interruptDispatchLevel1
+ *fill*         0x0000000040080e85        0x3 
+ .text          0x0000000040080e88      0x1c3 build/obj/drivers/uartDriver.o
+                0x0000000040080e94                _ZN10UartDriver4initEm
+                0x0000000040080ee0                _ZN10UartDriver7putCharEc
+                0x0000000040080f24                _ZN10UartDriver9putStringEPKc
+                0x0000000040080f38                _ZN10UartDriver13putStringLineEPKc
+                0x0000000040080f58                _ZN10UartDriver6putU32Em
+                0x0000000040080fa8                _ZN10UartDriver6putS32El
+                0x0000000040080fd8                _ZN10UartDriver9putU32HexEm
+                0x0000000040081014                _ZN10UartDriver10tryGetCharEPc
+                0x0000000040081034                _ZN10UartDriver15getCharBlockingEv
+ *fill*         0x000000004008104b        0x1 
+ .text          0x000000004008104c      0x129 build/obj/drivers/timerDriver.o
+                0x0000000040081070                _ZN11TimerDriver16initPeriodicTickEm
+                0x00000000400810e0                _ZN11TimerDriver12feedWatchdogEv
+                0x0000000040081124                _ZN11TimerDriver19acknowledgeAndRearmEv
+
+.text._ZN16IrqSafeLockGuardC2ER8Spinlock
+                0x0000000040081178       0x25
+ .text._ZN16IrqSafeLockGuardC2ER8Spinlock
+                0x0000000040081178       0x25 build/obj/kernel/scheduler.o
+                                         0x2d (size before relaxing)
+                0x0000000040081178                _ZN16IrqSafeLockGuardC1ER8Spinlock
+                0x0000000040081178                _ZN16IrqSafeLockGuardC2ER8Spinlock
+
+.text._ZN16IrqSafeLockGuardD2Ev
+                0x00000000400811a0       0x22
+ .text._ZN16IrqSafeLockGuardD2Ev
+                0x00000000400811a0       0x22 build/obj/kernel/scheduler.o
+                                         0x2a (size before relaxing)
+                0x00000000400811a0                _ZN16IrqSafeLockGuardD2Ev
+                0x00000000400811a0                _ZN16IrqSafeLockGuardD1Ev
+
+.data           0x000000003ffb0000       0x10
+                0x000000003ffb0000                . = ALIGN (0x4)
+                0x000000003ffb0000                _dataStart = .
+ *(.data)
+ .data          0x000000003ffb0000        0xc build/obj/kernel/scheduler.o
+                0x000000003ffb0004                _ZN9Scheduler18currentThreadIndexE
+ .data          0x000000003ffb000c        0x4 build/obj/drivers/uartDriver.o
+                0x000000003ffb000c                _ZN10UartDriver8uartBaseE
+ *(.data.*)
+ *(.sdata)
+ *(.sdata.*)
+                0x000000003ffb0010                . = ALIGN (0x4)
+                0x000000003ffb0010                _dataEnd = .
+
+.bss            0x000000003ffb0010      0xfb4
+                0x000000003ffb0010                . = ALIGN (0x4)
+                0x000000003ffb0010                _bssStart = .
+ *(.bss)
+ .bss           0x000000003ffb0010        0x1 build/obj/kernel/kernelMain.o
+ *fill*         0x000000003ffb0011        0x3 
+ .bss           0x000000003ffb0014      0xf0c build/obj/kernel/scheduler.o
+                0x000000003ffb0014                _ZN9Scheduler16schedulerStartedE
+                0x000000003ffb0018                _ZN9Scheduler15globalTickCountE
+                0x000000003ffb001c                _ZN9Scheduler13schedulerLockE
+                0x000000003ffb0020                _ZN9Scheduler11threadTableE
+ .bss           0x000000003ffb0f20        0xc build/obj/kernel/kernelHeap.o
+ .bss           0x000000003ffb0f2c       0x90 build/obj/kernel/interruptCore.o
+                0x000000003ffb0f2c                isrScratchCore1
+                0x000000003ffb0f74                isrScratchCore0
+ .bss           0x000000003ffb0fbc        0x4 build/obj/drivers/timerDriver.o
+ *(.bss.*)
+ .bss.bootSync  0x000000003ffb0fc0        0x4 build/obj/boot/bootAsm.o
+                0x000000003ffb0fc0                _bssClearedFlag
+ *(.sbss)
+ *(.sbss.*)
+ *(COMMON)
+                0x000000003ffb0fc4                . = ALIGN (0x4)
+                0x000000003ffb0fc4                _bssEnd = .
+
+.heap           0x000000003ffb0fc4    0x1000c
+                0x000000003ffb0fd0                . = ALIGN (0x10)
+ *fill*         0x000000003ffb0fc4        0xc 
+                0x000000003ffb0fd0                _heapStart = .
+                0x000000003ffc0fd0                . = (. + 0x10000)
+ *fill*         0x000000003ffb0fd0    0x10000 
+                0x000000003ffc0fd0                _heapEnd = .
+                0x000000003ffc0fd0                . = ALIGN (0x10)
+
+.stack          0x000000003ffc0fd0     0x4000
+                0x000000003ffc0fd0                . = ALIGN (0x10)
+                0x000000003ffc0fd0                _core0StackBottom = .
+                0x000000003ffc2fd0                . = (. + 0x2000)
+ *fill*         0x000000003ffc0fd0     0x2000 
+                0x000000003ffc2fd0                _core0StackTop = .
+                0x000000003ffc2fd0                . = ALIGN (0x10)
+                0x000000003ffc2fd0                _core1StackBottom = .
+                0x000000003ffc4fd0                . = (. + 0x2000)
+ *fill*         0x000000003ffc2fd0     0x2000 
+                0x000000003ffc4fd0                _core1StackTop = .
+                0x000000003ffc4fd0                . = ALIGN (0x10)
+
+/DISCARD/
+ *(.comment)
+ *(.note*)
+ *(.eh_frame*)
+ *(.xtensa.info)
+LOAD build/obj/kernel/kernelMain.o
+LOAD build/obj/kernel/scheduler.o
+LOAD build/obj/kernel/kernelHeap.o
+LOAD build/obj/kernel/interruptCore.o
+LOAD build/obj/kernel/smpControl.o
+LOAD build/obj/drivers/uartDriver.o
+LOAD build/obj/drivers/timerDriver.o
+LOAD build/obj/fs/vfs.o
+LOAD build/obj/shell/shell.o
+LOAD build/obj/boot/bootAsm.o
+OUTPUT(build/out/kernel.elf elf32-xtensa-le)
+
+.debug_frame    0x0000000000000000      0x4b0
+ .debug_frame   0x0000000000000000       0x70 build/obj/kernel/kernelMain.o
+ .debug_frame   0x0000000000000070      0x1d8 build/obj/kernel/scheduler.o
+ .debug_frame   0x0000000000000248       0xc8 build/obj/kernel/kernelHeap.o
+ .debug_frame   0x0000000000000310       0x30 build/obj/kernel/interruptCore.o
+ .debug_frame   0x0000000000000340      0x120 build/obj/drivers/uartDriver.o
+ .debug_frame   0x0000000000000460       0x50 build/obj/drivers/timerDriver.o
+
+.debug_info     0x0000000000000000     0x2faa
+ .debug_info    0x0000000000000000      0x4c9 build/obj/kernel/kernelMain.o
+ .debug_info    0x00000000000004c9     0x1050 build/obj/kernel/scheduler.o
+ .debug_info    0x0000000000001519      0x9a3 build/obj/kernel/kernelHeap.o
+ .debug_info    0x0000000000001ebc      0x43e build/obj/kernel/interruptCore.o
+ .debug_info    0x00000000000022fa      0x798 build/obj/drivers/uartDriver.o
+ .debug_info    0x0000000000002a92      0x4f5 build/obj/drivers/timerDriver.o
+ .debug_info    0x0000000000002f87       0x23 build/obj/boot/bootAsm.o
+
+.debug_abbrev   0x0000000000000000     0x1216
+ .debug_abbrev  0x0000000000000000      0x22f build/obj/kernel/kernelMain.o
+ .debug_abbrev  0x000000000000022f      0x57a build/obj/kernel/scheduler.o
+ .debug_abbrev  0x00000000000007a9      0x33e build/obj/kernel/kernelHeap.o
+ .debug_abbrev  0x0000000000000ae7      0x277 build/obj/kernel/interruptCore.o
+ .debug_abbrev  0x0000000000000d5e      0x2fc build/obj/drivers/uartDriver.o
+ .debug_abbrev  0x000000000000105a      0x1aa build/obj/drivers/timerDriver.o
+ .debug_abbrev  0x0000000000001204       0x12 build/obj/boot/bootAsm.o
+
+.debug_loclists
+                0x0000000000000000      0xc1e
+ .debug_loclists
+                0x0000000000000000       0x1e build/obj/kernel/kernelMain.o
+ .debug_loclists
+                0x000000000000001e      0x467 build/obj/kernel/scheduler.o
+ .debug_loclists
+                0x0000000000000485      0x34d build/obj/kernel/kernelHeap.o
+ .debug_loclists
+                0x00000000000007d2       0x2e build/obj/kernel/interruptCore.o
+ .debug_loclists
+                0x0000000000000800      0x239 build/obj/drivers/uartDriver.o
+ .debug_loclists
+                0x0000000000000a39      0x1e5 build/obj/drivers/timerDriver.o
+
+.debug_aranges  0x0000000000000000      0x110
+ .debug_aranges
+                0x0000000000000000       0x20 build/obj/kernel/kernelMain.o
+ .debug_aranges
+                0x0000000000000020       0x38 build/obj/kernel/scheduler.o
+ .debug_aranges
+                0x0000000000000058       0x28 build/obj/kernel/kernelHeap.o
+ .debug_aranges
+                0x0000000000000080       0x20 build/obj/kernel/interruptCore.o
+ .debug_aranges
+                0x00000000000000a0       0x20 build/obj/drivers/uartDriver.o
+ .debug_aranges
+                0x00000000000000c0       0x20 build/obj/drivers/timerDriver.o
+ .debug_aranges
+                0x00000000000000e0       0x30 build/obj/boot/bootAsm.o
+
+.debug_line     0x0000000000000000     0x2b58
+ .debug_line    0x0000000000000000      0x168 build/obj/kernel/kernelMain.o
+ .debug_line    0x0000000000000168      0xf82 build/obj/kernel/scheduler.o
+ .debug_line    0x00000000000010ea      0x85e build/obj/kernel/kernelHeap.o
+ .debug_line    0x0000000000001948       0xda build/obj/kernel/interruptCore.o
+ .debug_line    0x0000000000001a22      0x74c build/obj/drivers/uartDriver.o
+ .debug_line    0x000000000000216e      0x44a build/obj/drivers/timerDriver.o
+ .debug_line    0x00000000000025b8      0x5a0 build/obj/boot/bootAsm.o
+
+.debug_str      0x0000000000000000      0xe90
+ .debug_str     0x0000000000000000      0x63c build/obj/kernel/kernelMain.o
+                                        0x698 (size before relaxing)
+ .debug_str     0x000000000000063c      0x403 build/obj/kernel/scheduler.o
+                                        0xaa5 (size before relaxing)
+ .debug_str     0x0000000000000a3f      0x1fd build/obj/kernel/kernelHeap.o
+                                        0x4b6 (size before relaxing)
+ .debug_str     0x0000000000000c3c      0x137 build/obj/kernel/interruptCore.o
+                                        0x64b (size before relaxing)
+ .debug_str     0x0000000000000d73       0x97 build/obj/drivers/uartDriver.o
+                                        0x368 (size before relaxing)
+ .debug_str     0x0000000000000e0a       0x4a build/obj/drivers/timerDriver.o
+                                        0x2a2 (size before relaxing)
+ .debug_str     0x0000000000000e54       0x3c build/obj/boot/bootAsm.o
+
+.debug_line_str
+                0x0000000000000000      0x181
+ .debug_line_str
+                0x0000000000000000       0xd1 build/obj/kernel/kernelMain.o
+                                        0x116 (size before relaxing)
+ .debug_line_str
+                0x00000000000000d1       0x2d build/obj/kernel/scheduler.o
+                                        0x12b (size before relaxing)
+ .debug_line_str
+                0x00000000000000fe       0x16 build/obj/kernel/kernelHeap.o
+                                        0x108 (size before relaxing)
+ .debug_line_str
+                0x0000000000000114       0x27 build/obj/kernel/interruptCore.o
+                                        0x120 (size before relaxing)
+ .debug_line_str
+                0x000000000000013b       0x1f build/obj/drivers/uartDriver.o
+                                         0xfc (size before relaxing)
+ .debug_line_str
+                0x000000000000015a       0x18 build/obj/drivers/timerDriver.o
+                                        0x100 (size before relaxing)
+ .debug_line_str
+                0x0000000000000172        0xf build/obj/boot/bootAsm.o
+                                         0x2e (size before relaxing)
+
+.debug_rnglists
+                0x0000000000000000      0x1b0
+ .debug_rnglists
+                0x0000000000000000       0x74 build/obj/kernel/scheduler.o
+ .debug_rnglists
+                0x0000000000000074       0x5c build/obj/kernel/kernelHeap.o
+ .debug_rnglists
+                0x00000000000000d0       0x13 build/obj/kernel/interruptCore.o
+ .debug_rnglists
+                0x00000000000000e3       0x58 build/obj/drivers/uartDriver.o
+ .debug_rnglists
+                0x000000000000013b       0x54 build/obj/drivers/timerDriver.o
+ .debug_rnglists
+                0x000000000000018f       0x21 build/obj/boot/bootAsm.o
+
+.xt.lit._ZN16IrqSafeLockGuardC2ER8Spinlock
+                0x0000000000000000        0x0
+ .xt.lit._ZN16IrqSafeLockGuardC2ER8Spinlock
+                0x0000000000000000        0x0 build/obj/kernel/scheduler.o
+                                          0x8 (size before relaxing)
+
+.xt.lit._ZN16IrqSafeLockGuardD2Ev
+                0x0000000000000000        0x0
+ .xt.lit._ZN16IrqSafeLockGuardD2Ev
+                0x0000000000000000        0x0 build/obj/kernel/scheduler.o
+                                          0x8 (size before relaxing)
+
+.xt.prop._ZN16IrqSafeLockGuardC2ER8Spinlock
+                0x0000000000000000       0x30
+ .xt.prop._ZN16IrqSafeLockGuardC2ER8Spinlock
+                0x0000000000000000       0x30 build/obj/kernel/scheduler.o
+
+.xt.prop._ZN16IrqSafeLockGuardD2Ev
+                0x0000000000000000       0x30
+ .xt.prop._ZN16IrqSafeLockGuardD2Ev
+                0x0000000000000000       0x30 build/obj/kernel/scheduler.o

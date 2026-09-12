@@ -1,0 +1,130 @@
+TOOLCHAIN_PREFIX := xtensa-esp32-elf-
+TOOLCHAIN_BIN_DIR := toolchain/bin/
+
+CC      := $(TOOLCHAIN_BIN_DIR)$(TOOLCHAIN_PREFIX)gcc
+CXX     := $(TOOLCHAIN_BIN_DIR)$(TOOLCHAIN_PREFIX)g++
+AS      := $(TOOLCHAIN_BIN_DIR)$(TOOLCHAIN_PREFIX)gcc
+LD      := $(TOOLCHAIN_BIN_DIR)$(TOOLCHAIN_PREFIX)g++
+OBJCOPY := $(TOOLCHAIN_BIN_DIR)$(TOOLCHAIN_PREFIX)objcopy
+SIZE    := $(TOOLCHAIN_BIN_DIR)$(TOOLCHAIN_PREFIX)size
+
+BUILD_DIR := build/obj
+OUT_DIR   := build/out
+TARGET    := $(OUT_DIR)/kernel
+
+INCLUDES := -Iinclude
+
+COMMON_FLAGS := -mabi=call0 -mlongcalls -mtext-section-literals \
+                -ffreestanding -fno-builtin \
+                -Wall -Wextra -Os -g $(INCLUDES)
+
+CFLAGS := $(COMMON_FLAGS) -std=c11
+
+CXXFLAGS := $(COMMON_FLAGS) \
+            -std=c++17 \
+            -fno-exceptions \
+            -fno-rtti \
+            -fno-threadsafe-statics
+
+ASFLAGS := $(COMMON_FLAGS) -x assembler-with-cpp
+
+LDFLAGS := -mabi=call0 \
+           -nostdlib \
+           -Wl,--gc-sections \
+           -Wl,-T,build/kernel.ld \
+           -Wl,-Map,$(OUT_DIR)/kernel.map
+
+SRCS_C_CXX := \
+    kernel/kernelMain.cpp \
+    kernel/scheduler.cpp \
+    kernel/kernelHeap.cpp \
+    kernel/interruptCore.cpp \
+    kernel/smpControl.cpp \
+    drivers/uartDriver.cpp \
+    drivers/timerDriver.cpp \
+    fs/vfs.cpp \
+    shell/shell.cpp
+
+SRCS_ASM := \
+    boot/bootAsm.S
+
+OBJS := $(patsubst %.cpp,$(BUILD_DIR)/%.o,$(SRCS_C_CXX))
+OBJS += $(patsubst %.S,$(BUILD_DIR)/%.o,$(SRCS_ASM))
+
+ESPTOOL := esptool
+PORT ?= /dev/ttyUSB0
+
+.PHONY: all clean checktoolchain flash flash-erase monitor
+
+all: checktoolchain $(TARGET).elf $(TARGET).bin $(TARGET)_esp.bin
+	$(SIZE) $(TARGET).elf
+
+checktoolchain:
+	@if [ ! -x "$(CC)" ]; then \
+		echo ""; \
+		echo "ERROR: compiler not found or not executable:"; \
+		echo "  $(CC)"; \
+		echo ""; \
+		exit 1; \
+	fi
+	@MACHINE=$$($(CC) -dumpmachine 2>/dev/null); \
+	case "$$MACHINE" in \
+		*lx106*) \
+			echo ""; \
+			echo "ERROR: LX106 toolchain detected."; \
+			echo "This project requires the Xtensa LX6 ESP32 toolchain."; \
+			echo ""; \
+			exit 1; \
+			;; \
+		*esp32*|*xtensa*) \
+			echo "Toolchain: $$MACHINE"; \
+			;; \
+		*) \
+			echo ""; \
+			echo "WARNING: could not verify ESP32 toolchain."; \
+			echo "Target: '$$MACHINE'"; \
+			echo ""; \
+			;; \
+	esac
+
+$(BUILD_DIR)/%.o: %.cpp
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/%.o: %.S
+	@mkdir -p $(dir $@)
+	$(AS) $(ASFLAGS) -c $< -o $@
+
+$(TARGET).elf: $(OBJS)
+	@mkdir -p $(OUT_DIR)
+	$(LD) $(LDFLAGS) $(OBJS) -o $@
+
+$(TARGET).bin: $(TARGET).elf
+	$(OBJCOPY) -O binary $< $@
+
+$(TARGET)_esp.bin: $(TARGET).elf
+	@mkdir -p $(OUT_DIR)
+	$(ESPTOOL) --chip esp32 elf2image \
+		--flash-mode dio \
+		--flash-freq 20m \
+		--flash-size 4MB \
+		--min-rev-full 0 \
+		--max-rev-full 399 \
+		-o $@ \
+		$<
+
+flash-erase:
+	$(ESPTOOL) --chip esp32 --port $(PORT) erase-flash
+
+flash: $(TARGET)_esp.bin
+	$(ESPTOOL) --chip esp32 --port $(PORT) write-flash \
+		--flash-mode dio \
+		--flash-freq 20m \
+		--flash-size 4MB \
+		0x1000 $(TARGET)_esp.bin
+
+monitor:
+	python3 -m serial.tools.miniterm $(PORT) 115200 --raw
+
+clean:
+	rm -rf $(BUILD_DIR) $(OUT_DIR)
