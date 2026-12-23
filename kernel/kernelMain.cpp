@@ -10,6 +10,7 @@
 #include "scheduler.h"
 #include "vfs.h"
 #include "shell.h"
+#include "programs.h"
 #include "smpControl.h"
 #include "statusLed.h"
 #include "timerDriver.h"
@@ -24,7 +25,7 @@ using Log = KernelLog::Line;
 extern "C" {
     extern u8 _heapStart;
     extern u8 _heapEnd;
-    extern u8 _iramStart, _iramEnd, _iram2Start, _iram2End, _rodataStart, _bssEnd;
+    extern u8 _iramStart, _iramEnd, _rodataStart, _bssEnd;
 }
 
 static volatile bool appCpuReady = false;
@@ -88,20 +89,23 @@ extern "C" void kernelBootCore0() {
     u32 heapSize = (u32)(&_heapEnd - &_heapStart);
     kernelHeapInit(&_heapStart, heapSize);
     Log("memory") << "kernel " << (u32)(&_bssEnd - &_rodataStart) / 1024 << " KB data, "
-                  << (u32)(&_iramEnd - &_iramStart + (&_iram2End - &_iram2Start)) / 1024 << " KB code, heap " << heapSize / 1024 << " KB";
+                  << (u32)(&_iramEnd - &_iramStart) / 1024 << " KB code, heap " << heapSize / 1024 << " KB";
 
     Scheduler::init();
     Log("sched") << "preemptive, " << MAX_THREADS << " slots, " << SCHEDULER_DEFAULT_TIMESLICE_TICKS << " ms time slice";
+    bool hasFlash = FlashDriver::init();
+    if (!Programs::map()) {
+        KernelLog::Line("flash", KernelLog::Level::Error) << "the programs do not match this kernel, run make flash";
+        StatusLed::panic();
+    }
+    Log("flash") << FlashDriver::sizeBytes() / 1048576u << " MB SPI flash, dual output at 40 MHz";
+    Log("flash") << Programs::sizeBytes() / 1024 << " KB of programs, run from flash";
     Vfs::init();
     Shell::init();
     Log("vfs") << "root mounted, " << Vfs::usedNodes() << " nodes";
-    if (!FlashDriver::init()) {
-        KernelLog::Line("flash", KernelLog::Level::Error) << "no response, files will not persist";
-    } else {
-        Log("flash") << FlashDriver::sizeBytes() / 1048576u << " MB SPI flash, dual output at 40 MHz";
-        if (Persist::load()) Log("flash") << "saved files restored, " << Vfs::usedNodes() << " nodes";
-        else Log("flash") << "no saved files";
-    }
+    if (!hasFlash) KernelLog::Line("flash", KernelLog::Level::Error) << "unknown chip, files will not persist";
+    else if (Persist::load()) Log("flash") << "saved files restored, " << Vfs::usedNodes() << " nodes";
+    else Log("flash") << "no saved files";
 
     bool threadsOk = Scheduler::createThread("idle-core0", idleTaskCore0, nullptr, 0, 2048, CORE_PRO, true) > 0;
     threadsOk = Scheduler::createThread("shell", &Shell::runLoop, nullptr, 10, 16384, CORE_PRO, true) > 0 && threadsOk;

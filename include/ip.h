@@ -1,6 +1,6 @@
 /**
  * @file ip.h
- * @brief Small IPv4 stack: ARP, DHCP, ping replies and one TCP server connection.
+ * @brief Small IPv4 stack: ARP, DHCP, ping, questions over UDP and one TCP connection at a time.
  * @author Érick Radmann
  */
 
@@ -19,6 +19,52 @@
 class Ip {
 public:
     static const u32 PORT = 22;
+    static const u32 QUESTION_MAX = 512; /* bytes of data */
+
+    /**
+     * @brief How a question ended; Expired = crossed too many routers, Unreachable = refused on the way.
+     * @author Érick Radmann
+     */
+    enum class Answer : u32 { Waiting, Arrived, Expired, Unreachable };
+
+    /**
+     * @brief Ping or UDP message that waits for one answer. Must exist until it is answered or giveUp is called.
+     * @author Érick Radmann
+     */
+    struct Question {
+        u32 to;
+        bool isUdp;      /* false for a ping */
+        u32 port;        /* for a ping, its number */
+        u32 hops;        /* routers it may cross; receives those the answer still could */
+        const u8* data;
+        u32 length;      /* up to QUESTION_MAX */
+        u8* reply;       /* receives the contents of the answer */
+        u32 replyMax;
+
+        volatile Answer answer;
+        u32 from;
+        u32 replyLength;
+        u32 micros;      /* time that the answer took */
+    };
+
+    /**
+     * @brief Progress of a connection started by dial.
+     * @author Érick Radmann
+     */
+    enum class Dial : u32 { Waiting, Open, Refused, NoAnswer };
+
+    /**
+     * @brief Configuration and counters of the network; only hardware and the counters are valid without an address.
+     * @author Érick Radmann
+     */
+    struct Status {
+        u8 hardware[6];
+        u32 address, mask, router, nameServer;
+        u32 leaseSeconds;   /* until the address expires */
+        u32 packetsIn, bytesIn, packetsOut, bytesOut;
+        bool isConnected;   /* with peer(), from ownPort to peerPort */
+        u32 ownPort, peerPort;
+    };
 
     /**
      * @brief Reserves the memory; later calls do nothing.
@@ -63,6 +109,52 @@ public:
      * @author Érick Radmann
      */
     static u32 address();
+
+    /**
+     * @brief State of the network.
+     * @return configuration and counters
+     * @author Érick Radmann
+     */
+    static Status status();
+
+    /**
+     * @brief Lists the machines of the local network that are known.
+     * @param index position, from 0
+     * @param address receives the address, or 0 if the position is free
+     * @param hardware receives the hardware address
+     * @return false after the last position
+     * @author Érick Radmann
+     */
+    static bool neighbour(u32 index, u32* address, u8 hardware[6]);
+
+    /**
+     * @brief Sends a question; the result appears in it. One at a time.
+     * @param q question
+     * @author Érick Radmann
+     */
+    static void ask(Question* q);
+
+    /**
+     * @brief Forgets the question, if it was not answered yet.
+     * @author Érick Radmann
+     */
+    static void giveUp();
+
+    /**
+     * @brief Starts a connection to another machine, used like the one of a client and ended with close.
+     * @param address machine
+     * @param port port
+     * @return false if the only connection is in use
+     * @author Érick Radmann
+     */
+    static bool dial(u32 address, u32 port);
+
+    /**
+     * @brief Tells what happened to the connection started by dial.
+     * @return progress
+     * @author Érick Radmann
+     */
+    static Dial dialState();
 
     /**
      * @brief Takes the connection of a client that is waiting.

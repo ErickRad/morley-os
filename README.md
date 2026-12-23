@@ -1,7 +1,8 @@
 # Bare-metal microkernel for the ESP32 (Xtensa LX6, dual-core)
 
 A kernel written from scratch in C++ (no ESP-IDF, no Arduino, no FreeRTOS). The
-chip's ROM loads it straight into RAM and it runs from there.
+chip's ROM loads the kernel into RAM; the shell and its commands stay in flash and
+the kernel runs them from there.
 
 ## Features
 
@@ -23,14 +24,17 @@ chip's ROM loads it straight into RAM and it runs from there.
   runs on the chip itself (see below).
 - **Quiet console**: only the boot log is shown. Later messages (Wi-Fi, network, SSH,
   threads) are stored: `dmesg` shows them all, `dmesg | grep wifi` only one subsystem.
+- **Programs in flash**: the shell, its commands and the SSH server are executed
+  directly from flash through the cache (`kernel/programs.cpp`), so RAM only holds the
+  kernel and the data of what is running. 1.7 MB is free for new commands.
 - Own heap allocator (free list, first fit, merging of free blocks) in
   `kernel/kernelHeap.cpp`.
 - In-memory file system with directories, files and relative or absolute paths
   in `fs/vfs.cpp`.
-- **Interactive shell on UART0** (115200 baud) with more than 40 commands
-  (`help` lists them all): files, tasks (`ps`, `kill`, `renice`), pins (`gpio`,
-  `blink`), registers (`peek`, `poke`), pipes (`|`), redirection (`>`, `>>`),
-  quotes, history (arrow keys) and Ctrl+C.
+- **Interactive shell on UART0** (115200 baud) with more than 120 commands, named and
+  used as in Linux (see below), pipes (`|`), redirection (`>`, `>>`), `;`, `&&`, `||`,
+  quotes, comments, scripts, history (arrow keys) and Ctrl+C.
+- **Users and permissions**: `root` and `morley`, with `su`, `sudo`, `chmod` and `chown`.
 - **Unix-style directories**: `/bin /dev /etc /home /proc /tmp /var`.
   `/dev/gpioN` and `/dev/led` control pins (`echo 1 > /dev/led`) and `/proc`
   shows the state of the kernel. Files live in RAM; `sync` (or `reboot`) saves a
@@ -38,8 +42,8 @@ chip's ROM loads it straight into RAM and it runs from there.
 - **Status LED** (D2, GPIO 2): the number of blinks tells what Morley is doing
   (1 idle, 2 Wi-Fi connected, 3 SSH session), and commands, errors and a stopped
   kernel have their own patterns. `led` lists them; `led off` frees the pin.
-- **Wi-Fi client**: scans, joins open and WPA2 networks, gets an address by DHCP
-  and answers pings, with Morley's own WPA2, IP and TCP code (see below).
+- **Wi-Fi client**: scans, joins open and WPA2 networks, gets an address by DHCP,
+  looks up names, pings, downloads and serves SSH, with Morley's own WPA2, IP and TCP code (see below).
 - **SSH server** on the chip itself, over Wi-Fi or the serial port (see below).
 - Timer driver (Timer Groups 0 and 1) that generates the scheduler tick on each
   core.
@@ -59,18 +63,33 @@ This produces:
 - `build/out/kernel.elf` - binary with debug symbols
 - `build/out/kernel.bin` - raw binary image
 - `build/out/kernel_esp.bin` - image in the format the ESP32 ROM loads
+- `build/out/programs.bin` - shell and commands, which stay in flash
 - `build/out/kernel.map` - memory and symbol map
 
-The code builds without warnings under `-Wall -Wextra`. Code goes to IRAM
-(`0x40080000` onwards, and `0x40078000`, the unused flash cache of core 1), data
-and heap to DRAM (`0x3FFB0000` onwards).
+The code builds without warnings under `-Wall -Wextra`. Kernel code goes to IRAM
+(`0x40080000` onwards), data and heap to DRAM (`0x3FFB0000` onwards), and the programs
+are seen at `0x400D0000` (code) and `0x3F400000` (constants).
+
+| Flash      | Size   | Contents                              |
+|------------|--------|---------------------------------------|
+| `0x001000` | 252 KB | kernel, copied to RAM at boot         |
+| `0x040000` | 1.7 MB | programs, run from flash              |
+| `0x200000` | 256 KB | files saved by `sync`, two copies     |
+| `0x240000` | 384 KB | language model                        |
+| `0x2A0000` | 128 KB | radio module                          |
+
+A new command is a function in one of the `shell/` files, a line in
+`include/commands.h` and another in the table of `shell/shell.cpp`. Only the shell
+thread can run code from flash: tasks for both cores belong in `kernel/`.
 
 ## Running on the board
 
 ### Option A - RAM (temporary, gone at the next reset or power cycle)
 
 Good for quick iterations during development. It loads the kernel into RAM and
-runs it, without writing anything to the flash:
+runs it, without writing anything to the flash. The programs in flash must be of the
+same build; otherwise the kernel says so and stops. Use `make flash` after changing
+anything in `shell/`:
 
 ```bash
 make run-ram         # builds the image and loads it with esptool
@@ -86,10 +105,44 @@ prompt.
 make flash
 ```
 
-This writes the image at `0x1000`, where the chip's ROM looks for the
-second-stage bootloader. The whole image fits in RAM, so the ROM itself loads and
-starts it: there is no separate bootloader and no partition table. **This
+This writes the kernel at `0x1000`, where the chip's ROM looks for the
+second-stage bootloader, and the programs at `0x40000`. The kernel fits in RAM, so the
+ROM itself loads and starts it: there is no separate bootloader and no partition table. **This
 replaces the bootloader of any project already on the board.**
+
+## Commands
+
+`help | less` lists everything and `man NAME` explains one command.
+
+| Group      | Commands |
+|------------|----------|
+| Files      | `ls tree find cd pwd mkdir rmdir touch rm cp mv stat file du df chmod chown basename dirname realpath sync` |
+| Text       | `cat less more nano head tail grep sed sort uniq cut tr nl rev tac wc tee cmp diff hexdump base64 cksum sha256sum write append echo seq` |
+| Users      | `sudo su whoami id who` |
+| Tasks      | `ps top kill pkill pgrep renice run sh time watch xargs sleep test true false` |
+| Hardware   | `gpio blink led adc pwm i2cdetect i2cget i2cset sensors lshw lscpu nproc arch lsblk mount free peek poke random` |
+| Network    | `wifi ping traceroute host nslookup wget curl nc ntpdate ifconfig ip route arp netstat ss hostname sshd` |
+| System     | `ai date uptime uname dmesg logger history help man which clear exit reboot poweroff halt panic` |
+
+```
+adc 34                          # voltage of an analog pin, 0 to about 3.1 V
+pwm 18 50 7.5                   # 50 Hz with 7.5% of the time on: a servo in the middle
+i2cdetect                       # devices on SDA 21 and SCL 22
+ntpdate && date                 # the clock starts empty at every boot
+echo -3 > /etc/timezone         # hours from UTC
+wget http://192.168.1.10/a.txt  # http only
+ps | grep net && echo running
+nano start.sh; sh start.sh      # one command per line, # starts a comment
+```
+
+- The prompt ends in `#` for root and `$` for morley. The console and SSH start as
+  root; `su morley` changes to the ordinary user, and `exit` goes back.
+- **`su` and `sudo` ask for no password.** They protect from accidents, not from people:
+  whoever reaches the console or has an authorized key already controls the board.
+- `sed` replaces plain text (no regular expressions). The shell has no variables, no
+  `*` in names, no `<` and no `&`; `blink` and `run` are the tasks for the background.
+- Files, downloads and command output live in RAM: about 60 KB in total.
+- PWM works on up to 4 pins at a time. The temperature of `sensors` is not calibrated.
 
 ## Local AI
 
@@ -106,8 +159,8 @@ ai -t 80 -s 7 One day            # temperature 0.80, seed 7
 The model is stories260K by Andrej Karpathy
 ([tinyllamas](https://huggingface.co/karpathy/tinyllamas), MIT licence),
 converted to 8 bits by `tools/convert-model.py`. It has 260 thousand parameters
-and writes short children's stories in English at about 15 to 18 tokens per
-second. **It is not an assistant**: it does not answer questions. The weights are
+and writes short children's stories in English at about 14 tokens per
+second with Wi-Fi connected, and 15 to 18 without it. **It is not an assistant**: it does not answer questions. The weights are
 read from flash for every token, because they do not fit in RAM.
 
 ## Wi-Fi
@@ -137,8 +190,8 @@ wifi leave            # disconnects and forgets the network
   needed and entered through `windowedCallAsm` in `boot/bootAsm.S`. `make radio`
   takes the libraries from PlatformIO's `framework-arduinoespressif32-libs` package.
 - Everything else is Morley's own code: frames (`net/wifi.cpp`), joining
-  (`net/station.cpp`), WPA2 (`net/wpa.cpp`) and ARP, DHCP, ping and TCP
-  (`net/ip.cpp`). The register map comes from
+  (`net/station.cpp`), WPA2 (`net/wpa.cpp`), names (`net/dns.cpp`) and ARP, DHCP, ping,
+  UDP and TCP (`net/ip.cpp`). The register map comes from
   [esp32-open-mac](https://github.com/esp32-open-mac/esp32-open-mac) (MIT) and
   [esp-wifi-hal](https://github.com/esp32-open-mac/esp-wifi-hal) (MIT or Apache-2.0).
 - `test/net/netTests.py` runs this code on the PC against a software access point
@@ -187,12 +240,19 @@ tools/morley-ssh.py --listen 0.0.0.0:2222                      # accept the netw
 
 Tested on a DevKit V1 (ESP32-D0WD-V3 rev 3.1) at 240 MHz: boot, UART shell,
 1000 Hz tick and preemptive threads on both cores (TG0 on core 0, TG1 on core 1),
-GPIO, booting from flash, files in flash, SSH, the language model and Wi-Fi.
+GPIO, analog inputs, PWM, booting from flash, programs and files in flash, SSH, the
+language model, Wi-Fi and access to the Internet. I2C was tested against a simulated
+device and an empty bus, not yet with a real device.
+
+- `make test` runs the tests of the PC: LED patterns, I2C, heap and network.
+- `make test-board` tries the commands on the board through the serial port.
 
 ## Known limitations
 
-- The network code serves SSH and answers pings; commands cannot open connections
-  or look up names. It sends at 6 to 24 Mbit/s. There is no Bluetooth.
+- There is one TCP connection at a time: `wget`, `curl` and `nc` do not work inside an
+  SSH session over Wi-Fi, only on the console. There is no HTTPS and no Bluetooth.
+  The radio sends at 6 to 24 Mbit/s.
+- Permissions protect files from commands; tasks are not isolated from each other.
 - The UART baud rate uses only an integer divider (no fractional part). The error
   is negligible (below 0.3%) at common baud rates.
 - Keys typed while `ai` or `sleep` is running are lost, except Ctrl+C.

@@ -2,7 +2,8 @@
  * @file host.cpp
  * @brief Runs Morley's network code on the PC, with a socket in place of the radio.
  *
- * usage: host SOCKET NAME PASSWORD echo|ssh [persistent]
+ * usage: host SOCKET NAME PASSWORD echo|ssh|client [persistent]
+ * The client app runs the lines of its input, see runClient.
  * Each message on the socket is a channel byte followed by an 802.11 frame.
  * @author Érick Radmann
  */
@@ -31,6 +32,7 @@ struct Radio {
     static bool transmit(u8*, u32) asm("_ZN4Wifi8transmitEPhj");
 };
 
+#include "dns.h"
 #include "ip.h"
 #include "kernelHeap.h"
 #include "monocypher.h"
@@ -81,8 +83,13 @@ extern "C" void restoreIrqState(u32) {}
 extern "C" void spinlockAcquireAsm(volatile u32*) {}
 extern "C" void spinlockReleaseAsm(volatile u32*) {}
 void FlashDriver::read(u32, u8*, u32) {}
-u32 ClockDriver::micros() { return 0; }
+u32 ClockDriver::micros() {
+    timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (u32)(t.tv_sec * 1000000 + t.tv_nsec / 1000);
+}
 u8* kernelHeapAlloc(u32 size, u32) { return (u8*)malloc(size); }
+bool kernelHeapResize(u8*, u32) { return false; }
 void kernelHeapFree(u8* p) { free(p); }
 
 u32 Scheduler::currentTick() {
@@ -149,6 +156,77 @@ static u32 session(const char* command, bool) {
     return 7;
 }
 
+/**
+ * @brief Asks something and waits for the answer.
+ * @param q question
+ * @param ms time limit
+ * @return the answer
+ * @author Érick Radmann
+ */
+static Ip::Answer ask(Ip::Question* q, u32 ms) {
+    Ip::ask(q);
+    for (u32 i = 0; i < ms && q->answer == Ip::Answer::Waiting; i++) Scheduler::sleepTicks(1);
+    Ip::giveUp();
+    return q->answer;
+}
+
+/**
+ * @brief Runs one line of the client app and prints the result.
+ *
+ * ping ADDRESS HOPS SIZE | name NAME | get ADDRESS PORT | put ADDRESS PORT SIZE | fuzz COUNT; addresses in hexadecimal
+ * @param line line
+ * @author Érick Radmann
+ */
+static void runClient(const char* line) {
+    static const char* const answers[] = { "waiting", "arrived", "expired", "unreachable" };
+    static const char* const dials[] = { "waiting", "open", "refused", "no answer" };
+    u8 data[1400], reply[Dns::MESSAGE_MAX];
+    for (u32 i = 0; i < sizeof(data); i++) data[i] = (u8)i;
+    u32 address, a, b = 0;
+    char name[300];
+    if (sscanf(line, "ping %x %u %u", &address, &a, &b) == 3) {
+        Ip::Question q = { address, false, 7, a, data, b, reply, sizeof(reply) };
+        Ip::Answer answer = ask(&q, 1500);
+        printf("ping: %s from %08x, %u bytes, %s\n", answers[(u32)answer], q.from, q.replyLength,
+               answer != Ip::Answer::Arrived || memcmp(reply, data, q.replyLength) == 0 ? "same" : "different");
+    } else if (sscanf(line, "name %299s", name) == 1) {
+        u32 length = Dns::question(name, 0x1234, data);
+        Ip::Question q = { Ip::status().nameServer, true, Dns::PORT, 64, data, length, reply, sizeof(reply) };
+        Ip::Answer answer = length == 0 ? Ip::Answer::Waiting : ask(&q, 1500);
+        const char* problem = answer != Ip::Answer::Arrived ? "no answer" : Dns::answer(reply, q.replyLength, 0x1234, &address);
+        if (problem != nullptr) printf("name: %s\n", problem);
+        else printf("name: %08x\n", address);
+    } else if (sscanf(line, "%3s %x %u %u", name, &address, &a, &b) >= 3) {
+        while (!Ip::dial(address, a)) Scheduler::yield();
+        while (Ip::dialState() == Ip::Dial::Waiting) Scheduler::yield();
+        u32 count = 0, sum = 0;
+        for (u32 left = b; left > 0 && Ip::isOpen(); left -= left < sizeof(data) ? left : sizeof(data)) {
+            Ip::write(data, left < sizeof(data) ? left : sizeof(data));
+        }
+        while (name[0] == 'g' && Ip::isOpen()) {
+            char c;
+            if (!Ip::read(&c)) Scheduler::yield();
+            else sum = sum * 31 + (u8)c, count++;
+        }
+        Ip::close();
+        printf("%s: %s, %u bytes, sum %u\n", name, dials[(u32)Ip::dialState()], count, sum);
+    } else if (sscanf(line, "fuzz %u", &a) == 1) { /* damaged DNS answers: the address sanitizer watches */
+        static const u8 good[] = "\x12\x34\x81\x80\0\1\0\2\0\0\0\0\3www\1a\0\0\1\0\1\xC0\x0C\0\5\0\1\0\0\0\1\0\4\1b\xC0\x10"
+                                 "\xC0\x0C\0\1\0\1\0\0\0\1\0\4\1\2\3\4";
+        bool valid = Dns::answer(good, sizeof(good) - 1, 0x1234, &address) == nullptr;
+        printf("fuzz: %s %08x\n", valid ? "good" : "bad", address);
+        for (u32 i = 0; i < a; i++) {
+            u32 length = rand() % 8 == 0 ? rand() % sizeof(good) : sizeof(good) - 1;
+            u8* copy = (u8*)malloc(length);
+            memcpy(copy, good, length);
+            for (u32 n = rand() % 4; n > 0 && length > 2; n--) copy[2 + rand() % (length - 2)] = (u8)(rand() % 3 == 0 ? 0xFF : rand());
+            Dns::answer(copy, length, 0x1234, &address);
+            free(copy);
+        }
+        puts("fuzz: done");
+    }
+}
+
 int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IOLBF, 0);
     pthread_mutex_lock(&core);
@@ -165,6 +243,9 @@ int main(int argc, char** argv) {
         u32 n = (u32)fread(text, 1, sizeof(text), stdin);
         Vfs::writeFile(Vfs::createFile(etc, "authorized_keys"), text, n, false);
     }
+    static char script[8192];
+    bool client = strcmp(argv[4], "client") == 0;
+    if (client) (void)!fread(script, 1, sizeof(script) - 1, stdin);
     const char* problem = Station::join(argv[2], secured ? key : nullptr, argc > 5);
     if (problem != nullptr) printf("problem: %s\n", problem);
 
@@ -175,6 +256,10 @@ int main(int argc, char** argv) {
             static const char* const names[] = { "off", "joining", "joined", "waiting", "failed" };
             last = Station::state();
             printf("state: %s\n", names[(u32)last]);
+        }
+        if (client && Ip::address() != 0) {
+            for (char* line = strtok(script, "\n"); line != nullptr; line = strtok(nullptr, "\n")) runClient(line);
+            client = false;
         }
         if (!Ip::accept()) {
             Scheduler::yield();

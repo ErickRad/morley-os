@@ -36,15 +36,16 @@ class Board:
     @author Érick Radmann
     """
 
-    def __init__(self, folder, password=PASSWORD, typed=None, app="echo", persistent=False, keys=b"", **ap):
+    def __init__(self, folder, password=PASSWORD, typed=None, app="echo", persistent=False, keys=b"", dns=False, **ap):
         """Starts the access point, the DHCP server and the kernel code.
 
         @param folder temporary folder
         @param password password of the network
         @param typed password given to the kernel, when different
-        @param app echo or ssh
+        @param app echo, ssh or client
         @param persistent True to keep trying after a failure
-        @param keys contents of authorized_keys
+        @param keys contents of authorized_keys, or lines for the client app
+        @param dns True to also answer names under .test
         @param ap options of FakeAp
         @author Érick Radmann
         """
@@ -52,7 +53,8 @@ class Board:
         self.ap = FakeAp(mine, "Test net", password, **ap)
         for command in (f"addr add {SERVER}/24 dev tap0", "link set tap0 address 02:00:00:00:00:01 up", "link set lo up"):
             subprocess.run(["ip", *command.split()], check=True)
-        self.dhcp = subprocess.Popen(["dnsmasq", "-k", "-C", "/dev/null", "-p0", "-i", "tap0", "-u", "root", "-g", "", "-l",
+        names = ["-R", "-h", "--address=/host.test/10.1.2.3", "--address=/test/"] if dns else ["-p0"]
+        self.dhcp = subprocess.Popen(["dnsmasq", "-k", "-C", "/dev/null", *names, "-i", "tap0", "-u", "root", "-g", "", "-l",
                                       f"{folder}/leases", "-x", f"{folder}/pid", "-F", "192.168.77.50,192.168.77.60,120"],
                                      stderr=subprocess.DEVNULL)
         arguments = [os.environ["MORLEY_HOST"], str(other.fileno()), "Test net", password if typed is None else typed, app]
@@ -369,6 +371,83 @@ def scenario_tcp(folder):
     subprocess.run("ip addr del 192.168.77.9/24 dev tap0; ip addr add 192.168.77.9/32 dev lo", shell=True, check=True)
     gone.close()
     b.expect("state: joined")
+
+
+def scenario_client(folder):
+    """Pings, routes, names and connections started by the kernel; forged answers are ignored."""
+    page = random.randbytes(150000)
+    total = 0
+    for byte in page:
+        total = (total * 31 + byte) & 0xFFFFFFFF
+    received = []
+
+    def serve(listener, connections):
+        """Sends the page to the first client of each group, and keeps what the second one sends."""
+        for i in range(connections):
+            c, _ = listener.accept()
+            if i == 1:
+                data = b""
+                while chunk := c.recv(65536):
+                    data += chunk
+                received.append(data)
+            else:
+                c.sendall(page)
+            c.close()
+
+    lines = """ping c0a84d01 64 56
+ping c0a84d01 64 500
+ping c0a84d63 64 56
+ping 0a090909 1 56
+ping 0a080808 5 56
+name host.test
+name HOST.test.
+name missing.test
+name a..b
+get c0a84d01 8000
+put c0a84d01 8000 70000
+get c0a84d01 8000
+get c0a84d01 8001
+get c0a84d63 8000
+fuzz 200000
+ping 0a070707 9 56
+"""
+    listener = socket.create_server(("0.0.0.0", 8000))
+    threading.Thread(target=serve, args=(listener, 3), daemon=True).start()
+    with open("/proc/sys/net/ipv4/ip_forward", "w") as f:
+        f.write("1")
+    b = Board(folder, app="client", keys=lines.encode(), dns=True)
+    # one route whose next router is this PC, and one that swallows everything
+    subprocess.run("ip neigh add 192.168.77.77 lladdr 02:00:00:00:00:77 dev tap0; ip route add 10.9.9.0/24 via 192.168.77.77;"
+                   "ip route add 10.7.7.0/24 via 192.168.77.77", shell=True, check=True)
+    b.online()
+    good = f"open, {len(page)} bytes, sum {total}"
+    expected = ["ping: arrived from c0a84d01, 56 bytes, same", "ping: arrived from c0a84d01, 500 bytes, same", "ping: waiting",
+                "ping: expired from c0a84d01", "ping: unreachable from c0a84d01", "name: 0a010203", "name: 0a010203",
+                "name: name not found", "name: no answer", f"get: {good}", "put: open, 0 bytes", f"get: {good}", "get: refused",
+                "get: no answer", "fuzz: good 01020304", "fuzz: done"]
+    b.expect("fuzz: done", 40)
+
+    def icmp(kind, body, source):
+        """Injects an ICMP packet."""
+        body = bytes([kind, 0, 0, 0]) + body + bytes(len(body) % 2)
+        add = lambda d: (lambda s: ~((s & 0xFFFF) + (s >> 16)) & 0xFFFF)(sum(struct.unpack(f">{len(d) // 2}H", d)))
+        body = body[:2] + struct.pack(">H", add(body)) + body[4:]
+        head = b"\x45\0" + struct.pack(">HHHBBH", 20 + len(body), 9, 0, 64, 1, 0) + source + socket.inet_aton(b.address)
+        head = head[:10] + struct.pack(">H", add(head)) + head[12:]
+        b.ap.send_data(b.ap.client, PC_ADDRESS, 0x0800, head + body)
+
+    target = socket.inet_aton("10.7.7.7")
+    while "ping: " not in b.output.split("fuzz: done")[1]:
+        size = random.randrange(40)
+        icmp(0, struct.pack(">HH", random.getrandbits(16), 7) + bytes(size), target)
+        quoted = bytes([random.choice((0x45, 0x4F, 0x40))]) + bytes(8) + b"\1" + bytes(6) + target + random.randbytes(12)
+        icmp(random.choice((3, 11)), bytes(4) + quoted[:random.randrange(len(quoted) + 1)], target)
+        time.sleep(0.002)
+    expected.append("ping: waiting")
+    got = [line for line in b.output.splitlines() if re.match("(ping|name|get|put|fuzz): ", line)]
+    assert len(got) == len(expected) and all(g.startswith(e) for g, e in zip(got, expected)), "\n".join(got)
+    assert received == [(bytes(range(256)) * 6)[:1400] * 50], "data sent to the server"
+    b.echo(5000)
 
 
 def scenario_garbage(folder):

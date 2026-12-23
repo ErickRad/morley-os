@@ -30,6 +30,14 @@ extern "C" {
      */
     u8*  kernelHeapAlloc(u32 size, u32 alignment);
     /**
+     * @brief Changes the size of a block without moving it.
+     * @param ptr pointer returned by kernelHeapAlloc with alignment 4
+     * @param size new size in bytes
+     * @return false if there is no free memory right after it; the block stays as it was
+     * @author Érick Radmann
+     */
+    bool kernelHeapResize(u8* ptr, u32 size);
+    /**
      * @brief Frees memory and merges neighbouring free blocks.
      * @param ptr pointer returned by kernelHeapAlloc; nullptr is ignored
      * @author Érick Radmann

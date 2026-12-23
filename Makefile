@@ -18,7 +18,7 @@ TARGET    := $(OUT_DIR)/kernel
 
 INCLUDES := -Iinclude -Ithird_party/monocypher
 
-COMMON_FLAGS := -mabi=call0 -mlongcalls -mtext-section-literals \
+COMMON_FLAGS := -DBLAKE2_NO_UNROLLING -mabi=call0 -mlongcalls -mtext-section-literals \
                 -ffreestanding -fno-builtin \
                 -Wall -Wextra -Os -g -MMD $(INCLUDES)
 
@@ -51,8 +51,11 @@ SRCS_C_CXX := \
     drivers/gpioDriver.cpp \
     drivers/flashDriver.cpp \
     drivers/clockDriver.cpp \
+    drivers/i2cDriver.cpp \
     kernel/kernelLog.cpp \
     kernel/statusLed.cpp \
+    kernel/programs.cpp \
+    kernel/demoTasks.cpp \
     fs/persist.cpp \
     crypto/sha256.cpp \
     crypto/random.cpp \
@@ -66,8 +69,13 @@ SRCS_C_CXX := \
     net/wpa.cpp \
     net/station.cpp \
     net/ip.cpp \
+    net/dns.cpp \
     fs/vfs.cpp \
-    shell/shell.cpp
+    shell/shell.cpp \
+    shell/textCommands.cpp \
+    shell/systemCommands.cpp \
+    shell/hardwareCommands.cpp \
+    shell/networkCommands.cpp
 
 SRCS_C := \
     third_party/monocypher/monocypher.c \
@@ -85,7 +93,7 @@ OBJS += $(patsubst %.S,$(BUILD_DIR)/%.o,$(SRCS_ASM))
 ESPTOOL := esptool
 PORT ?= /dev/ttyUSB0
 
-.PHONY: all clean test checktoolchain flash flash-erase flash-model radio flash-radio run-ram monitor
+.PHONY: all clean test test-board checktoolchain flash flash-erase flash-model radio flash-radio run-ram monitor
 
 all: checktoolchain $(TARGET).elf $(TARGET).bin $(TARGET)_esp.bin
 	$(SIZE) $(TARGET).elf
@@ -137,11 +145,18 @@ $(TARGET).elf: $(OBJS)
 	@mkdir -p $(OUT_DIR)
 	$(LD) $(LDFLAGS) $(OBJS) -o $@
 
-$(TARGET).bin: $(TARGET).elf
+$(TARGET).bin: $(OUT_DIR)/kernelRam.elf
 	$(OBJCOPY) -O binary $< $@
 
-$(TARGET)_esp.bin: $(TARGET).elf
-	@mkdir -p $(OUT_DIR)
+# the programs stay in flash; the kernel receives their size and CRC, to refuse those of another build
+$(OUT_DIR)/programs.bin: $(TARGET).elf
+	$(OBJCOPY) -O binary --gap-fill 0xFF -j .flash.rodata -j .flash.text $< $@
+
+$(OUT_DIR)/kernelRam.elf: $(TARGET).elf $(OUT_DIR)/programs.bin
+	python3 -c "import struct,sys,zlib; d=open(sys.argv[1],'rb').read(); open(sys.argv[2],'wb').write(struct.pack('<II',len(d),zlib.crc32(d)))" $(OUT_DIR)/programs.bin $(OUT_DIR)/programs.id
+	$(OBJCOPY) -R .flash.rodata -R .flash.text --update-section .programsId=$(OUT_DIR)/programs.id $< $@
+
+$(TARGET)_esp.bin: $(OUT_DIR)/kernelRam.elf
 	$(ESPTOOL) --chip esp32 elf2image \
 		--flash-mode dio \
 		--flash-freq 20m \
@@ -151,11 +166,17 @@ $(TARGET)_esp.bin: $(TARGET).elf
 		-o $@ \
 		$<
 
-# on the PC: LED patterns, and network code against a software access point
+# on the PC: LED patterns, I2C against a simulated device, heap, and network code against a software access point
 test:
 	@mkdir -p $(OUT_DIR)
 	g++ -std=c++17 -w -fpermissive -Iinclude test/ledTest.cpp -o $(OUT_DIR)/ledTest && $(OUT_DIR)/ledTest
+	g++ -std=c++17 -w -fpermissive -Iinclude test/i2cTest.cpp -o $(OUT_DIR)/i2cTest && $(OUT_DIR)/i2cTest
+	g++ -std=c++17 -w -fpermissive -Iinclude -include test/net/host.h test/heapTest.cpp kernel/kernelHeap.cpp -o $(OUT_DIR)/heapTest && $(OUT_DIR)/heapTest
 	test/net/netTests.py
+
+# on the board, through the serial port; creates and removes files only in /tmp
+test-board:
+	test/boardTests.py $(PORT)
 
 flash-erase:
 	$(ESPTOOL) --chip esp32 --port $(PORT) erase-flash
@@ -165,7 +186,7 @@ flash: $(TARGET)_esp.bin
 		--flash-mode dio \
 		--flash-freq 20m \
 		--flash-size 4MB \
-		0x1000 $(TARGET)_esp.bin
+		0x1000 $(TARGET)_esp.bin 0x40000 $(OUT_DIR)/programs.bin
 
 # language model used by the ai command (address must match ai/llama.cpp)
 flash-model:
@@ -190,7 +211,7 @@ $(RADIO).mrf: radio/radioModule.c radio/phyInitData.h radio/radio.ld tools/make-
 flash-radio: $(RADIO).mrf
 	$(ESPTOOL) --chip esp32 --port $(PORT) write-flash 0x2A0000 $<
 
-# runs from RAM without writing the flash; gone at the next reset
+# runs the kernel from RAM without writing the flash; the programs in flash must be of the same build
 run-ram: $(TARGET)_esp.bin
 	$(ESPTOOL) --chip esp32 --port $(PORT) --no-stub --after no-reset load-ram $<
 

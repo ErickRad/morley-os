@@ -13,6 +13,8 @@
 #define SLOT_BYTES 0x20000u
 static const u32 slotAddress[2] = { 0x200000, 0x220000 };
 #define MAGIC 0x3153464Du /* "MFS1" */
+#define RECORD_DIRECTORY 1u
+#define RECORD_HAS_MODE  2u /* missing in copies made by older kernels */
 
 /**
  * @brief Header of a slot; written last.
@@ -30,7 +32,7 @@ struct Header {
  * @author Érick Radmann
  */
 struct Record {
-    u32 isDirectory;
+    u32 kind; /* RECORD_..., with the mode at bit 8 and the owner at bit 20 */
     u32 pathLength;
     u32 dataLength;
 };
@@ -143,7 +145,8 @@ Persist::Result Persist::save() {
     for (VfsNode* n = root; n != nullptr; n = Vfs::nextInTree(n, root, &depth)) {
         if (!shouldSave(n)) continue;
         Vfs::buildFullPath(n, path, MAX_PATH_LEN);
-        Record record = { n->type == VfsNodeType::Directory, 0, n->dataSize };
+        Record record = { (n->type == VfsNodeType::Directory ? RECORD_DIRECTORY : 0) | RECORD_HAS_MODE | (u32)n->mode << 8 | (u32)n->owner << 20,
+                          0, n->dataSize };
         while (path[record.pathLength] != '\0') record.pathLength++;
         writer.put(&record, sizeof(record));
         writer.put(path, record.pathLength);
@@ -168,6 +171,7 @@ bool Persist::load() {
         FlashDriver::read(at, (u8*)&record, sizeof(record));
         at += sizeof(record);
         if (record.pathLength >= MAX_PATH_LEN || record.dataLength > end - at) return false;
+        bool isDirectory = (record.kind & RECORD_DIRECTORY) != 0;
         char path[MAX_PATH_LEN];
         FlashDriver::read(at, (u8*)path, record.pathLength);
         path[record.pathLength] = '\0';
@@ -180,10 +184,14 @@ bool Persist::load() {
         if (node == nullptr && nameAt > 0) {
             path[nameAt - 1] = '\0';
             VfsNode* parent = nameAt == 1 ? Vfs::getRoot() : Vfs::resolvePath(Vfs::getRoot(), path);
-            node = record.isDirectory ? Vfs::createDirectory(parent, path + nameAt)
+            node = isDirectory ? Vfs::createDirectory(parent, path + nameAt)
                                       : Vfs::createFile(parent, path + nameAt);
         }
-        if (!record.isDirectory && node != nullptr) {
+        if (node != nullptr && (record.kind & RECORD_HAS_MODE) != 0) {
+            node->mode = record.kind >> 8 & 0777;
+            node->owner = record.kind >> 20 & 1;
+        }
+        if (!isDirectory && node != nullptr) {
             u8* data = kernelHeapAlloc(record.dataLength, 4);
             if (data == nullptr) return false;
             FlashDriver::read(at, data, record.dataLength);

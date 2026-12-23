@@ -4,8 +4,11 @@ MEMORY
 {
     /* the last 47 KB of IRAM and 13 KB of dram2 belong to the radio module (radio/radio.ld) */
     iram_seg (RWX) : ORIGIN = 0x40080000, LENGTH = 0x14400
-    /* flash cache of core 1, free because the kernel never enables that cache */
-    iram2_seg (RWX): ORIGIN = 0x40078000, LENGTH = 0x8000
+    /* constants and code of the programs, seen through the flash cache */
+    flash_const (R) : ORIGIN = 0x3F400000, LENGTH = 0x10000
+    flash_code (RX) : ORIGIN = 0x400D0000, LENGTH = 0x100000
+    /* where they are in the flash: 0x40000 to 0x1FFFFF */
+    flash_image (R) : ORIGIN = 0x40000, LENGTH = 0x1C0000
     dram_seg (RW)  : ORIGIN = 0x3FFB0000, LENGTH = 0x30000
     /* the ROM uses the start of this bank, and more of it only while booting */
     dram2_seg (RW) : ORIGIN = 0x3FFE4400, LENGTH = 0x16800
@@ -61,19 +64,28 @@ SECTIONS
 
 
     /*
-     * Shell and SSH code, in the second bank.
+     * Programs: run from flash through the cache (kernel/programs.cpp).
+     * First in the list, so the wildcards below do not take them. The load
+     * addresses are offsets in the flash.
      */
-    .iram2.text :
+    .flash.rodata :
     {
+        *shell/*.o(.rodata .rodata.*)
+        *net/sshServer.o(.rodata .rodata.*)
+        *net/dns.o(.rodata .rodata.*)
+        *drivers/i2cDriver.o(.rodata .rodata.*)
         . = ALIGN(4);
-        _iram2Start = .;
+    } > flash_const AT> flash_image
 
+    .flash.text : AT(ALIGN(LOADADDR(.flash.rodata) + SIZEOF(.flash.rodata), 0x10000))
+    {
         *shell/*.o(.literal .literal.* .text .text.*)
         *net/sshServer.o(.literal .literal.* .text .text.*)
-
+        *net/dns.o(.literal .literal.* .text .text.*)
+        *drivers/i2cDriver.o(.literal .literal.* .text .text.*)
         . = ALIGN(4);
-        _iram2End = .;
-    } > iram2_seg
+    } > flash_code
+    _programsConstPages = (LOADADDR(.flash.text) - LOADADDR(.flash.rodata)) / 0x10000;
 
 
     /*
@@ -105,6 +117,12 @@ SECTIONS
         *(.rodata.*)
 
         . = ALIGN(4);
+    } > dram_seg
+
+
+    .programsId :
+    {
+        KEEP(*(.programsId))
     } > dram_seg
 
 

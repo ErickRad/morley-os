@@ -161,6 +161,11 @@ void Scheduler::onTimerTickFromIsr(ThreadContext* interruptedCtx, u32 coreId) {
         if (current->timeSliceTicksLeft > 0) {
             current->timeSliceTicksLeft--;
         }
+    } else {
+        /* the thread went to sleep and the core was stopped since then: that time was idle */
+        for (Thread& t : threadTable) {
+            if (t.critical && t.basePriority == 0 && t.assignedCore == coreId && t.state == ThreadState::Ready) t.cpuTicks++;
+        }
     }
 
     bool mustSwitch = false;

@@ -133,8 +133,10 @@ def setup(port, key_file):
         port.reset_input_buffer()
         for byte in command.encode() + b"\r":
             port.write(bytes([byte]))
-        reply = read_until(port, rb"\n/[^\n]* \$ $", 5)
-        if not reply.rstrip().endswith(b"$"):
+        reply = read_until(port, rb"\n/[^\n]* [#$] $", 5)
+        if reply.endswith(b"$ "):
+            raise SystemExit("morley-ssh: the console is not root; type exit on it first")
+        if not reply.endswith(b"# "):
             raise SystemExit("morley-ssh: the board did not answer (is Morley running?)")
         return reply
 

@@ -5,6 +5,7 @@
  */
 
 #include "ip.h"
+#include "clockDriver.h"
 #include "kernelHeap.h"
 #include "kernelLog.h"
 #include "random.h"
@@ -31,6 +32,8 @@ static volatile u32 ownAddress;      /* 0 until the network gives one */
 static u32 lastAddress;              /* the one before, which an open connection may still be using */
 static u8 packet[Station::PACKET_MAX]; /* packet being built */
 static u32 packetId;
+static u32 packetsIn, bytesIn, packetsOut, bytesOut;
+static u32 mask, router, nameServer; /* given by the network with the address */
 
 /**
  * @brief Reads a big-endian 16-bit number.
@@ -97,15 +100,29 @@ static u32 checksum(const u8* data, u32 length, u32 sum) {
 }
 
 /**
- * @brief Part of the TCP checksum that covers the addresses.
+ * @brief Part of the TCP and UDP checksums that covers the addresses.
  * @param a one address
  * @param b the other address
- * @param length TCP header and data bytes
+ * @param protocol PROTOCOL_TCP or PROTOCOL_UDP
+ * @param length header and data bytes
  * @return sum to start checksum with
  * @author Érick Radmann
  */
-static u32 addressSum(u32 a, u32 b, u32 length) {
-    return (a >> 16) + (a & 0xFFFF) + (b >> 16) + (b & 0xFFFF) + PROTOCOL_TCP + length;
+static u32 addressSum(u32 a, u32 b, u32 protocol, u32 length) {
+    return (a >> 16) + (a & 0xFFFF) + (b >> 16) + (b & 0xFFFF) + protocol + length;
+}
+
+/**
+ * @brief Hands a finished packet to the radio.
+ * @param hardware hardware address of the receiver
+ * @param type Ethernet type
+ * @param length bytes in packet
+ * @author Érick Radmann
+ */
+static void sendRaw(const u8* hardware, u32 type, u32 length) {
+    packetsOut++;
+    bytesOut += length;
+    Station::send(hardware, type, packet, length);
 }
 
 /**
@@ -114,21 +131,88 @@ static u32 addressSum(u32 a, u32 b, u32 length) {
  * @param destination address
  * @param protocol protocol of the contents
  * @param length content bytes
+ * @param hops routers it may cross
  * @author Érick Radmann
  */
-static void sendPacket(const u8* hardware, u32 destination, u32 protocol, u32 length) {
+static void sendPacket(const u8* hardware, u32 destination, u32 protocol, u32 length, u32 hops = 64) {
     packet[0] = 0x45;
     packet[1] = 0;
     write16(packet + 2, IP_HEADER + length);
     write16(packet + 4, ++packetId);
     write16(packet + 6, 0x4000); /* do not split */
-    packet[8] = 64;
+    packet[8] = (u8)hops;
     packet[9] = (u8)protocol;
     write16(packet + 10, 0);
     write32(packet + 12, ownAddress);
     write32(packet + 16, destination);
     write16(packet + 10, checksum(packet, IP_HEADER, 0));
-    Station::send(hardware, TYPE_IPV4, packet, IP_HEADER + length);
+    sendRaw(hardware, TYPE_IPV4, IP_HEADER + length);
+}
+
+/* -------------------------------------------------------------------- ARP */
+
+#define ARP_BYTES     28u
+#define ARP_REPEAT_MS 500u
+#define ARP_KEEP_MS   300000u
+
+static const u8 arpHeader[8] = { 0, 1, 0x08, 0x00, 6, 4, 0, 1 }; /* request, IPv4 over Ethernet */
+
+/**
+ * @brief Machine of the local network.
+ * @author Érick Radmann
+ */
+struct Neighbour {
+    u32 address; /* 0 = free */
+    u32 heard;   /* tick */
+    u8 hardware[6];
+};
+static Neighbour neighbours[8];
+static u32 arpWanted, arpTick;       /* last question */
+
+/**
+ * @brief Keeps the hardware address of a neighbour, in place of the oldest one if there is no room.
+ * @param address neighbour
+ * @param hardware its hardware address
+ * @author Érick Radmann
+ */
+static void remember(u32 address, const u8* hardware) {
+    if (address == 0 || address == ownAddress || (hardware[0] & 1) != 0) return;
+    u32 now = Scheduler::currentTick();
+    Neighbour* place = neighbours;
+    for (Neighbour& n : neighbours) {
+        if (n.address == address) {
+            place = &n;
+            break;
+        }
+        if (place->address != 0 && (n.address == 0 || now - n.heard > now - place->heard)) place = &n;
+    }
+    place->address = address;
+    place->heard = now;
+    copy(place->hardware, hardware, 6);
+}
+
+/**
+ * @brief Finds where to send a packet, asking the network if necessary.
+ * @param destination final address
+ * @return hardware address of the neighbour or of the router, or nullptr while it is not known
+ * @author Érick Radmann
+ */
+static const u8* route(u32 destination) {
+    u32 hop = ((destination ^ ownAddress) & mask) == 0 ? destination : router;
+    u32 now = Scheduler::currentTick();
+    for (const Neighbour& n : neighbours) {
+        if (n.address == hop && hop != 0 && now - n.heard < ARP_KEEP_MS) return n.hardware;
+    }
+    if (hop == 0 || (hop == arpWanted && now - arpTick < ARP_REPEAT_MS)) return nullptr;
+    arpWanted = hop;
+    arpTick = now;
+    copy(packet, arpHeader, 8);
+    copy(packet + 8, self, 6);
+    write32(packet + 14, ownAddress);
+    for (u32 i = 18; i < 24; i++) packet[i] = 0;
+    write32(packet + 24, hop);
+    sendRaw(everyone, TYPE_ARP, ARP_BYTES);
+    return nullptr;
 }
 
 /* -------------------------------------------------------------------- TCP */
@@ -149,13 +233,14 @@ static void sendPacket(const u8* hardware, u32 destination, u32 protocol, u32 le
 #define SYN_KEEP_MS   1000u
 #define REQUEST_KEEP_MS 3000u /* a client asks again before this */
 #define CLOSE_LIMIT_MS 10000u
+#define ROUTE_LIMIT_MS 3000u
 #define WRITE_LIMIT_MS 45000u /* without a network, nothing else ends the wait */
 
 /**
- * @brief State of the connection; Received = the client asked to connect and was answered.
+ * @brief State of the connection; Received = the client asked to connect and was answered, Requested = asked by this side.
  * @author Érick Radmann
  */
-enum class Tcp : u32 { Closed, Received, Open };
+enum class Tcp : u32 { Closed, Received, Requested, Open };
 
 static volatile Tcp state;
 static volatile bool taken;          /* the serving thread is using the connection */
@@ -163,6 +248,12 @@ static volatile bool closing;        /* the serving thread has finished */
 static volatile bool peerFinished;   /* the client will not send anything else */
 static u8 peerHardware[6];
 static u32 peerAddress, peerPort;
+static u32 ownPort = Ip::PORT;
+
+/* connection wanted by this side; peerAddress and peerPort are only changed after the previous one has ended */
+static volatile bool dialing;
+static volatile Ip::Dial dialResult;
+static u32 dialAddress, dialPort, dialTick;
 
 /* the two buffers are circular; each count is changed by only one thread */
 static u8* inData;
@@ -233,7 +324,7 @@ static void sendTcp(const u8* hardware, u32 address, u32 ports, u32 number, u32 
     write16(t + 14, window);
     write32(t + 16, 0);
     u32 total = TCP_HEADER + options + length;
-    write16(t + 16, checksum(t, total, addressSum(ownAddress, address, total)));
+    write16(t + 16, checksum(t, total, addressSum(ownAddress, address, PROTOCOL_TCP, total)));
     sendPacket(hardware, address, PROTOCOL_TCP, total);
 }
 
@@ -254,7 +345,8 @@ static void sendSegment(u32 number, u32 flags, u32 length) {
     }
     for (u32 i = 0; i < length; i++) data[i] = outData[(number - firstNumber + i) % BUFFER_SIZE];
     offeredWindow = room();
-    sendTcp(peerHardware, peerAddress, Ip::PORT << 16 | peerPort, number, expected, flags | FLAG_ACK, offeredWindow, options, length);
+    if (state != Tcp::Requested) flags |= FLAG_ACK; /* there is nothing to acknowledge yet */
+    sendTcp(peerHardware, peerAddress, ownPort << 16 | peerPort, number, expected, flags, offeredWindow, options, length);
     answerDue = false;
 }
 
@@ -263,6 +355,7 @@ static void sendSegment(u32 number, u32 flags, u32 length) {
  * @author Érick Radmann
  */
 static void drop() {
+    if (state == Tcp::Requested) dialResult = Ip::Dial::NoAnswer;
     state = Tcp::Closed;
 }
 
@@ -282,19 +375,12 @@ static void refuse(const u8* hardware, u32 address, const u8* t, u32 length) {
 }
 
 /**
- * @brief Accepts a request to connect.
- * @param hardware hardware address of the client
- * @param address client
- * @param t TCP segment
+ * @brief Reads the largest segment that the other side accepts.
+ * @param t TCP segment that starts a connection
  * @param header bytes of the TCP header
  * @author Érick Radmann
  */
-static void open(const u8* hardware, u32 address, const u8* t, u32 header) {
-    copy(peerHardware, hardware, 6);
-    peerAddress = address;
-    peerPort = read16(t);
-    expected = read32(t + 4) + 1;
-    peerWindow = read16(t + 14);
+static void readSegmentSize(const u8* t, u32 header) {
     segmentSize = DEFAULT_SEGMENT;
     for (u32 at = TCP_HEADER; at < header && t[at] != 0;) {
         if (t[at] == 1) {
@@ -307,7 +393,20 @@ static void open(const u8* hardware, u32 address, const u8* t, u32 header) {
     }
     if (segmentSize < 64) segmentSize = 64;
     if (segmentSize > OWN_SEGMENT) segmentSize = OWN_SEGMENT;
+}
 
+/**
+ * @brief Prepares a new connection.
+ * @param hardware hardware address of the other side
+ * @param address other side
+ * @param port port of the other side
+ * @return random number
+ * @author Érick Radmann
+ */
+static u32 begin(const u8* hardware, u32 address, u32 port) {
+    copy(peerHardware, hardware, 6);
+    peerAddress = address;
+    peerPort = port;
     u8 random[32];
     Random::noise(random); /* numbers that a stranger cannot guess */
     firstNumber = read32(random) + 1;
@@ -317,7 +416,51 @@ static void open(const u8* hardware, u32 address, const u8* t, u32 header) {
     repeated = retries = 0;
     wait = FIRST_WAIT_MS;
     opened = Scheduler::currentTick();
+    return read32(random + 4);
+}
+
+/**
+ * @brief Accepts a request to connect.
+ * @param hardware hardware address of the client
+ * @param address client
+ * @param t TCP segment
+ * @param header bytes of the TCP header
+ * @author Érick Radmann
+ */
+static void open(const u8* hardware, u32 address, const u8* t, u32 header) {
+    begin(hardware, address, read16(t));
+    ownPort = Ip::PORT;
+    expected = read32(t + 4) + 1;
+    peerWindow = read16(t + 14);
+    readSegmentSize(t, header);
     state = Tcp::Received;
+}
+
+/**
+ * @brief Handles the answer to a connection asked by this side.
+ * @param t TCP segment
+ * @param header bytes of the TCP header
+ * @author Érick Radmann
+ */
+static void receiveDialAnswer(const u8* t, u32 header) {
+    u32 flags = t[13];
+    /* SECURITY: only who saw the request knows its number */
+    if ((flags & FLAG_ACK) == 0 || read32(t + 8) != firstNumber) return;
+    if ((flags & FLAG_RST) != 0) {
+        dialResult = Ip::Dial::Refused;
+        state = Tcp::Closed;
+        return;
+    }
+    if ((flags & FLAG_SYN) == 0) return;
+    expected = read32(t + 4) + 1;
+    peerWindow = read16(t + 14);
+    readSegmentSize(t, header);
+    oldest = next = highest = firstNumber;
+    retries = 0;
+    wait = FIRST_WAIT_MS;
+    answerDue = true;
+    state = Tcp::Open;
+    dialResult = Ip::Dial::Open;
 }
 
 /**
@@ -366,7 +509,7 @@ static bool acknowledge(const u8* t, u32 length) {
  * @author Érick Radmann
  */
 static void receiveTcp(const u8* hardware, u32 address, const u8* t, u32 length) {
-    if (length < TCP_HEADER || checksum(t, length, addressSum(address, ownAddress, length)) != 0) return;
+    if (length < TCP_HEADER || checksum(t, length, addressSum(address, ownAddress, PROTOCOL_TCP, length)) != 0) return;
     u32 header = (t[12] >> 4) * 4u;
     if (header < TCP_HEADER || header > length) return;
     u32 flags = t[13], number = read32(t + 4);
@@ -374,7 +517,7 @@ static void receiveTcp(const u8* hardware, u32 address, const u8* t, u32 length)
     length -= header;
     u32 occupied = length + ((flags & FLAG_SYN) != 0) + ((flags & FLAG_FIN) != 0);
 
-    bool current = state != Tcp::Closed && address == peerAddress && read16(t) == peerPort && read16(t + 2) == Ip::PORT;
+    bool current = state != Tcp::Closed && address == peerAddress && read16(t) == peerPort && read16(t + 2) == ownPort;
     if (!current) {
         bool isRequest = (flags & (FLAG_SYN | FLAG_ACK | FLAG_RST | FLAG_FIN)) == FLAG_SYN && read16(t + 2) == Ip::PORT;
         if (!isRequest) return refuse(hardware, address, t, occupied);
@@ -392,6 +535,7 @@ static void receiveTcp(const u8* hardware, u32 address, const u8* t, u32 length)
         return;
     }
 
+    if (state == Tcp::Requested) return receiveDialAnswer(t, header);
     if ((flags & FLAG_RST) != 0) {
         /* SECURITY: only the exact number, so that strangers cannot guess it */
         if (number == expected) drop();
@@ -439,13 +583,26 @@ static void pollTcp() {
         requestWaits = false;
         open(requestHardware, requestAddress, request, (request[12] >> 4) * 4u);
     }
+    if (dialing && state == Tcp::Closed) {
+        const u8* hardware = route(dialAddress);
+        if (hardware != nullptr) {
+            ownPort = 0xC000u | (begin(hardware, dialAddress, dialPort) & 0x3FFF); /* the range for temporary ports */
+            expected = 0;
+            state = Tcp::Requested;
+            dialing = false;
+        } else if (now - dialTick > ROUTE_LIMIT_MS) {
+            dialResult = Ip::Dial::NoAnswer;
+            dialing = false;
+        }
+    }
     if (state == Tcp::Closed) return;
+    if (state == Tcp::Requested && closing) return drop();
     if (oldest != next && now - timer >= wait) {
-        if (++retries > (state == Tcp::Received ? SYN_RETRIES : RETRIES)) return drop();
+        if (++retries > (state == Tcp::Open ? RETRIES : SYN_RETRIES)) return drop();
         next = oldest;
         wait = wait * 2 < LAST_WAIT_MS ? wait * 2 : LAST_WAIT_MS;
     }
-    if (state == Tcp::Received) {
+    if (state != Tcp::Open) {
         if (next != oldest) return;
         timer = now;
         next = highest = firstNumber;
@@ -521,7 +678,26 @@ void Ip::write(const u8* data, u32 length) {
     }
 }
 
+bool Ip::dial(u32 address, u32 port) {
+    if (taken) return false;
+    taken = true; /* from now on nobody else can connect */
+    if (state != Tcp::Closed) {
+        taken = false;
+        return false;
+    }
+    dialAddress = address;
+    dialPort = port;
+    dialTick = Scheduler::currentTick();
+    dialResult = Dial::Waiting;
+    publish();
+    dialing = true;
+    return true;
+}
+
+Ip::Dial Ip::dialState() { return dialResult; }
+
 void Ip::close() {
+    dialing = false;
     closed = Scheduler::currentTick();
     closing = true;
     taken = false;
@@ -538,7 +714,7 @@ void Ip::close() {
 #define DHCP_MIN_LEASE_S 60u
 #define DHCP_MAX_LEASE_S 604800u /* a week: fits in the millisecond counter */
 
-enum DhcpOption : u8 { OPTION_PAD = 0, OPTION_HOSTNAME = 12, OPTION_ADDRESS = 50, OPTION_LEASE = 51, OPTION_TYPE = 53,
+enum DhcpOption : u8 { OPTION_PAD = 0, OPTION_MASK = 1, OPTION_ROUTER = 3, OPTION_DNS = 6, OPTION_HOSTNAME = 12, OPTION_ADDRESS = 50, OPTION_LEASE = 51, OPTION_TYPE = 53,
                        OPTION_SERVER = 54, OPTION_WANTED = 55, OPTION_END = 255 };
 enum DhcpType : u8 { DISCOVER = 1, OFFER = 2, REQUEST = 3, ACK = 5, NAK = 6 };
 
@@ -584,7 +760,8 @@ static void sendDhcp(u8 type) {
         write32(o, server);
         o += 4;
     }
-    static const u8 fixed[] = { OPTION_HOSTNAME, 6, 'm', 'o', 'r', 'l', 'e', 'y', OPTION_WANTED, 2, 1, 3, OPTION_END };
+    static const u8 fixed[] = { OPTION_HOSTNAME, 6, 'm', 'o', 'r', 'l', 'e', 'y', OPTION_WANTED, 3,
+                                OPTION_MASK, OPTION_ROUTER, OPTION_DNS, OPTION_END };
     copy(o, fixed, sizeof(fixed));
     o += sizeof(fixed);
     while (o < d + 300) *o++ = 0; /* some servers ignore shorter messages */
@@ -622,7 +799,7 @@ static void receiveDhcp(const u8* d, u32 length) {
     for (u32 i = 0; i < 6; i++) {
         if (d[28 + i] != self[i]) return;
     }
-    u32 type = 0, from = 0, lease = 0;
+    u32 type = 0, from = 0, lease = 0, newMask = 0xFFFFFF00u, newRouter = 0, newDns = 0;
     for (u32 at = DHCP_FIXED; at < length && d[at] != OPTION_END;) {
         if (d[at] == OPTION_PAD) {
             at++;
@@ -633,6 +810,9 @@ static void receiveDhcp(const u8* d, u32 length) {
         if (d[at] == OPTION_TYPE && d[at + 1] == 1) type = value[0];
         if (d[at] == OPTION_SERVER && d[at + 1] == 4) from = read32(value);
         if (d[at] == OPTION_LEASE && d[at + 1] == 4) lease = read32(value);
+        if (d[at] == OPTION_MASK && d[at + 1] == 4) newMask = read32(value);
+        if (d[at] == OPTION_ROUTER && d[at + 1] >= 4) newRouter = read32(value);
+        if (d[at] == OPTION_DNS && d[at + 1] >= 4) newDns = read32(value);
         at += 2 + d[at + 1];
     }
     u32 given = read32(d + 16);
@@ -647,6 +827,9 @@ static void receiveDhcp(const u8* d, u32 length) {
         if (lease > DHCP_MAX_LEASE_S) lease = DHCP_MAX_LEASE_S;
         leaseMs = lease * 1000;
         leaseStart = Scheduler::currentTick();
+        mask = newMask;
+        router = newRouter;
+        nameServer = newDns;
         if (dhcp == Dhcp::Bound) return;
         dhcp = Dhcp::Bound;
         if (lastAddress != given) drop(); /* a connection cannot change address */
@@ -680,29 +863,135 @@ static void pollDhcp() {
     else sendDhcp(dhcp == Dhcp::Asking ? REQUEST : DISCOVER);
 }
 
+/* -------------------------------------------------------------- questions */
+
+static Ip::Question* volatile question; /* belongs to the thread that asked */
+static bool questionSent;
+static u32 questionId;               /* own UDP port, or ICMP identifier */
+static u32 questionStart;            /* microseconds */
+
+/**
+ * @brief Sends the question, as soon as it is known where to.
+ * @author Érick Radmann
+ */
+static void pollQuestion() {
+    Ip::Question* q = question;
+    if (q == nullptr || questionSent) return;
+    const u8* hardware = route(q->to);
+    if (hardware == nullptr) return;
+    u8 random[32];
+    Random::noise(random);
+    questionId = 0xC000u | (read32(random) & 0x3FFF);
+    u8* u = packet + IP_HEADER;
+    copy(u + UDP_HEADER, q->data, q->length);
+    u32 length = UDP_HEADER + q->length;
+    if (q->isUdp) {
+        write16(u, questionId);
+        write16(u + 2, q->port);
+        write16(u + 4, length);
+        write16(u + 6, 0); /* no checksum */
+    } else {
+        write32(u, 0x08000000);
+        write16(u + 4, questionId);
+        write16(u + 6, q->port);
+        write16(u + 2, checksum(u, length, 0));
+    }
+    questionSent = true;
+    questionStart = ClockDriver::micros();
+    sendPacket(hardware, q->to, q->isUdp ? PROTOCOL_UDP : PROTOCOL_ICMP, length, q->hops);
+}
+
+/**
+ * @brief Ends the wait of whoever asked.
+ * @param answer result
+ * @param from who answered
+ * @param hops routers that the answer could still cross
+ * @param data contents of the answer
+ * @param length content bytes; what does not fit is lost
+ * @author Érick Radmann
+ */
+static void finishQuestion(Ip::Answer answer, u32 from, u32 hops, const u8* data, u32 length) {
+    Ip::Question* q = question;
+    q->micros = ClockDriver::micros() - questionStart;
+    q->from = from;
+    q->hops = hops;
+    q->replyLength = length < q->replyMax ? length : q->replyMax;
+    copy(q->reply, data, q->replyLength);
+    question = nullptr;
+    publish();
+    q->answer = answer;
+}
+
+/**
+ * @brief Checks whether an ICMP or UDP packet answers the question.
+ * @param from sender
+ * @param protocol PROTOCOL_ICMP or PROTOCOL_UDP
+ * @param hops routers it could still cross
+ * @param p contents of the IP packet; untrusted
+ * @param length content bytes, at least 8
+ * @author Érick Radmann
+ */
+static void receiveAnswer(u32 from, u32 protocol, u32 hops, const u8* p, u32 length) {
+    const Ip::Question* q = question;
+    if (q == nullptr || !questionSent) return;
+    if (protocol == PROTOCOL_UDP) {
+        u32 size = read16(p + 4);
+        if (!q->isUdp || from != q->to || read16(p) != q->port || read16(p + 2) != questionId || size < UDP_HEADER || size > length) return;
+        if (read16(p + 6) != 0 && checksum(p, size, addressSum(from, ownAddress, PROTOCOL_UDP, size)) != 0) return;
+        return finishQuestion(Ip::Answer::Arrived, from, hops, p + UDP_HEADER, size - UDP_HEADER);
+    }
+    if (checksum(p, length, 0) != 0) return;
+    if (p[0] == 0) { /* answer to a ping */
+        if (q->isUdp || from != q->to || read16(p + 4) != questionId || read16(p + 6) != q->port) return;
+        return finishQuestion(Ip::Answer::Arrived, from, hops, p + 8, length - 8);
+    }
+    if (p[0] != 11 && p[0] != 3) return;
+    /* a router gave up: it sends back the start of the packet */
+    const u8* sent = p + 8;
+    if (length < 8 + IP_HEADER + 8) return;
+    u32 header = (sent[0] & 0x0F) * 4u;
+    if (header < IP_HEADER || length < 8 + header + 8 || read32(sent + 16) != q->to) return;
+    if (sent[9] != (q->isUdp ? PROTOCOL_UDP : PROTOCOL_ICMP)) return;
+    u32 id = read16(sent + header + (q->isUdp ? 0 : 4)), port = read16(sent + header + (q->isUdp ? 2 : 6));
+    if (id == questionId && port == q->port) finishQuestion(p[0] == 11 ? Ip::Answer::Expired : Ip::Answer::Unreachable, from, hops, p, 0);
+}
+
+void Ip::ask(Question* q) {
+    q->answer = Answer::Waiting;
+    questionSent = false;
+    publish();
+    question = q;
+}
+
+/* the network thread runs before the others on the same core, so it is never in the middle of an answer here */
+void Ip::giveUp() { question = nullptr; }
+
 /* ---------------------------------------------------------------- network */
 
 /**
- * @brief Answers who has our address.
+ * @brief Answers who has our address, and learns the addresses of others.
  * @param p ARP packet; untrusted
  * @param length packet bytes
  * @author Érick Radmann
  */
 static void receiveArp(const u8* p, u32 length) {
-    static const u8 request[8] = { 0, 1, 0x08, 0x00, 6, 4, 0, 1 };
-    if (length < 28 || ownAddress == 0 || read32(p + 24) != ownAddress) return;
-    for (u32 i = 0; i < sizeof(request); i++) {
-        if (p[i] != request[i]) return;
+    if (length < ARP_BYTES || ownAddress == 0 || read32(p + 24) != ownAddress) return;
+    for (u32 i = 0; i < 7; i++) {
+        if (p[i] != arpHeader[i]) return;
     }
+    remember(read32(p + 14), p + 8);
+    if (p[7] != 1) return;
     copy(packet, p, 8);
     packet[7] = 2; /* answer */
     copy(packet + 8, self, 6);
     write32(packet + 14, ownAddress);
     copy(packet + 18, p + 8, 10);
-    Station::send(p + 8, TYPE_ARP, packet, 28);
+    sendRaw(p + 8, TYPE_ARP, ARP_BYTES);
 }
 
 void Ip::receive(const u8 source[6], u32 type, const u8* p, u32 length) {
+    packetsIn++;
+    bytesIn += length;
     if (type == TYPE_ARP) return receiveArp(p, length);
     if (type != TYPE_IPV4 || length < IP_HEADER || p[0] >> 4 != 4) return;
     u32 header = (p[0] & 0x0F) * 4u, total = read16(p + 2);
@@ -729,13 +1018,17 @@ void Ip::receive(const u8 source[6], u32 type, const u8* p, u32 length) {
         write16(answer + 2, 0);
         write16(answer + 2, checksum(answer, length, 0));
         sendPacket(source, from, PROTOCOL_ICMP, length);
+    } else if ((p[9] == PROTOCOL_ICMP || p[9] == PROTOCOL_UDP) && length >= 8) {
+        receiveAnswer(from, p[9], p[8], content, length);
     }
 }
 
 void Ip::poll() {
     if (!linked) return;
     pollDhcp();
-    if (ownAddress != 0) pollTcp();
+    if (ownAddress == 0) return;
+    pollTcp();
+    pollQuestion();
 }
 
 bool Ip::prepare() {
@@ -746,6 +1039,8 @@ bool Ip::prepare() {
 
 void Ip::linkUp(const u8 address[6]) {
     copy(self, address, 6);
+    for (Neighbour& n : neighbours) n.address = 0; /* may be another network */
+    arpWanted = 0;
     linked = true;
     restartDhcp();
 }
@@ -756,3 +1051,29 @@ void Ip::linkDown(bool keepConnection) {
 }
 
 u32 Ip::address() { return linked ? ownAddress : 0; }
+
+Ip::Status Ip::status() {
+    Status s = {};
+    copy(s.hardware, self, 6);
+    s.packetsIn = packetsIn;
+    s.bytesIn = bytesIn;
+    s.packetsOut = packetsOut;
+    s.bytesOut = bytesOut;
+    s.address = address();
+    if (s.address == 0) return s;
+    s.mask = mask;
+    s.router = router;
+    s.nameServer = nameServer;
+    s.leaseSeconds = (leaseMs - (Scheduler::currentTick() - leaseStart)) / 1000;
+    s.isConnected = state == Tcp::Open;
+    s.ownPort = ownPort;
+    s.peerPort = peerPort;
+    return s;
+}
+
+bool Ip::neighbour(u32 index, u32* address, u8 hardware[6]) {
+    if (index >= sizeof(neighbours) / sizeof(neighbours[0])) return false;
+    *address = neighbours[index].address;
+    copy(hardware, neighbours[index].hardware, 6);
+    return true;
+}

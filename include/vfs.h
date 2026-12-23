@@ -41,6 +41,8 @@ struct VfsNode {
     u32 deviceArg;
 
     bool builtin;          /* created at boot: cannot be removed or moved */
+    u8 owner;              /* Vfs::ROOT or Vfs::MORLEY */
+    u16 mode;              /* permissions, as in chmod: 0644 */
 };
 
 /**
@@ -49,6 +51,18 @@ struct VfsNode {
  */
 class Vfs {
 public:
+    static const u8 ROOT = 0, MORLEY = 1; /* users */
+    static u8 user;                       /* who is using the shell; owns what is created */
+
+    /**
+     * @brief Tells whether the current user may use a node.
+     * @param node file system node
+     * @param permission 4 to read, 2 to write
+     * @return true if allowed; root always is
+     * @author Érick Radmann
+     */
+    static bool isAllowed(const VfsNode* node, u32 permission);
+
     /**
      * @brief Creates the root directory.
      * @author Érick Radmann
@@ -174,6 +188,14 @@ public:
      * @author Érick Radmann
      */
     static s32 writeFile(VfsNode* file, const u8* data, u32 length, bool append);
+    /**
+     * @brief Replaces the contents of a file with a buffer, without copying it.
+     * @param file file
+     * @param buffer memory from kernelHeapAlloc, which now belongs to the file
+     * @param length bytes in use, at least 1
+     * @author Érick Radmann
+     */
+    static void giveBuffer(VfsNode* file, u8* buffer, u32 length);
     /**
      * @brief Reads the beginning of a file.
      * @param file file

@@ -13,6 +13,11 @@ VfsNode* Vfs::freeNodes = nullptr;
 u32 Vfs::freeNodeCount = 0;
 VfsNode* Vfs::rootNode = nullptr;
 Spinlock Vfs::vfsLock;
+u8 Vfs::user = Vfs::ROOT;
+
+bool Vfs::isAllowed(const VfsNode* node, u32 permission) {
+    return user == ROOT || ((node->owner == user ? node->mode >> 6 : node->mode) & permission) != 0;
+}
 
 /**
  * @brief Copies text, cutting it at the limit.
@@ -70,6 +75,7 @@ void Vfs::init() {
     rootNode->dataSize = 0;
     rootNode->dataCapacity = 0;
     rootNode->builtin = true;
+    rootNode->mode = 0755;
 }
 
 VfsNode* Vfs::getRoot() {
@@ -165,6 +171,8 @@ VfsNode* Vfs::createNode(VfsNode* parentDir, const char* name, VfsNodeType type)
     *node = {};
     copyStringBounded(node->name, name, MAX_FILENAME_LEN);
     node->type = type;
+    node->owner = user;
+    node->mode = type == VfsNodeType::Directory ? 0755 : 0644;
     node->parent = parentDir;
     node->nextSibling = parentDir->firstChild;
     parentDir->firstChild = node;
@@ -279,6 +287,14 @@ s32 Vfs::writeFile(VfsNode* file, const u8* data, u32 length, bool append) {
     }
 
     return (s32)length;
+}
+
+void Vfs::giveBuffer(VfsNode* file, u8* buffer, u32 length) {
+    kernelHeapResize(buffer, length); /* returns what is left */
+    IrqSafeLockGuard guard(vfsLock);
+    kernelHeapFree(file->dataBuffer);
+    file->dataBuffer = buffer;
+    file->dataSize = file->dataCapacity = length;
 }
 
 s32 Vfs::readFile(VfsNode* file, u8* outBuffer, u32 maxLength) {

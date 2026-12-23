@@ -38,7 +38,7 @@ typedef int64_t  s64;
 #define MAX_OPEN_FILES 32
 #define MAX_PATH_LEN 256
 #define MAX_FILENAME_LEN 64
-#define MAX_DIR_ENTRIES 64
+#define MAX_DIR_ENTRIES 80
 #define SHELL_LINE_MAX 256
 #define SHELL_HISTORY_MAX 16
 

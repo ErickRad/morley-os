@@ -995,6 +995,7 @@ static const char* prepareKeys() {
         u8 secret[32];
         Random::fill(secret, sizeof(secret));
         hostKey = Vfs::createFile(directory, "host_key");
+        if (hostKey != nullptr) hostKey->mode = 0600;
         ok = ok && Vfs::writeFile(hostKey, secret, sizeof(secret), false) == (s32)sizeof(secret);
         crypto_wipe(secret, sizeof(secret));
         save = true;
