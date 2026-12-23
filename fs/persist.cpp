@@ -170,7 +170,7 @@ bool Persist::load() {
         Record record;
         FlashDriver::read(at, (u8*)&record, sizeof(record));
         at += sizeof(record);
-        if (record.pathLength >= MAX_PATH_LEN || record.dataLength > end - at) return false;
+        if (record.pathLength >= MAX_PATH_LEN || record.pathLength > end - at || record.dataLength > end - at - record.pathLength) return false;
         bool isDirectory = (record.kind & RECORD_DIRECTORY) != 0;
         char path[MAX_PATH_LEN];
         FlashDriver::read(at, (u8*)path, record.pathLength);
