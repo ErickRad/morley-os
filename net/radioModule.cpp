@@ -1,6 +1,6 @@
 /**
  * @file radioModule.cpp
- * @brief Loader of the radio modules (API documented in radioModule.h).
+ * @brief Loader of the radio module (API documented in radioModule.h).
  * @author Érick Radmann
  */
 
@@ -10,20 +10,18 @@
 #include "hwRegs.h"
 #include "programs.h"
 
-/* addresses must match the Makefile */
-#define WIFI_ADDRESS      0x2A0000u
-#define BLUETOOTH_ADDRESS 0x2C0000u
+#define MODULE_ADDRESS    0x2A0000u /* must match the Makefile */
 #define MODULE_MAGIC      0x3246524Du /* "MRF2" */
-#define CODE_START        0x40094400u /* must match radio/radio.ld and radio/bluetooth.ld */
+#define CODE_START        0x40094400u /* must match radio/radio.ld */
 #define CODE_MAX          0xBC00u
-#define DATA_MAX          0x3400u
+#define DATA_MAX          0x1C00u
 
-/* the Bluetooth module also has a part that runs from flash: 64 KB for constants and 128 KB for code */
-#define FLASH_PART        (BLUETOOTH_ADDRESS + 0x10000u)
+/* the part that runs from flash: 64 KB for constants and 128 KB for code */
+#define FLASH_PART        (MODULE_ADDRESS + 0x10000u)
 #define FLASH_PART_MAX    0x30000u
 #define FLASH_PART_ID     (FLASH_PART - 8u) /* its length and CRC */
 
-static volatile RadioModule::User current = RadioModule::User::Nobody;
+static bool loaded;
 
 /**
  * @brief Checks the part that runs from flash, and makes it visible to the processor.
@@ -46,16 +44,12 @@ static bool mapFlashPart() {
     return true;
 }
 
-const char* RadioModule::load(User user) {
-    if (current != User::Nobody) {
-        return current == User::Bluetooth ? "Bluetooth is using the radio (run: bluetooth off)" : "Wi-Fi is using the radio";
-    }
-    bool isWifi = user == User::Wifi;
-    u32 address = isWifi ? WIFI_ADDRESS : BLUETOOTH_ADDRESS;
+const char* RadioModule::load() {
+    if (loaded) return nullptr;
     u32 header[4]; /* magic, CRC, code bytes, data bytes */
-    FlashDriver::read(address, (u8*)header, sizeof(header));
+    FlashDriver::read(MODULE_ADDRESS, (u8*)header, sizeof(header));
     if (header[0] != MODULE_MAGIC || header[2] > CODE_MAX || header[3] > DATA_MAX || (header[2] | header[3]) % 4 != 0) {
-        return isWifi ? "no radio module in flash (run: make flash-radio)" : "no Bluetooth module in flash (run: make flash-bluetooth)";
+        return "no radio module in flash (run: make flash-radio)";
     }
     for (u32 at = 0; at < DATA_MAX; at += 4) writeReg32(DATA_START + at, 0);
 
@@ -64,7 +58,7 @@ const char* RadioModule::load(User user) {
     u32 total = header[2] + header[3];
     for (u32 at = 0; at < total; at += sizeof(block)) {
         u32 n = total - at < sizeof(block) ? total - at : sizeof(block);
-        FlashDriver::read(address + sizeof(header) + at, (u8*)block, n);
+        FlashDriver::read(MODULE_ADDRESS + sizeof(header) + at, (u8*)block, n);
         crc = crc32(crc, block, n);
         for (u32 i = 0; i < n; i += 4) { /* IRAM only accepts 32-bit writes */
             u32 offset = at + i;
@@ -72,11 +66,7 @@ const char* RadioModule::load(User user) {
         }
     }
     __asm__ volatile("isync");
-    if (crc != header[1] || (!isWifi && !mapFlashPart())) {
-        return isWifi ? "radio module is corrupted (run: make flash-radio)" : "Bluetooth module is corrupted (run: make flash-bluetooth)";
-    }
-    current = user;
+    if (crc != header[1] || !mapFlashPart()) return "the radio module is corrupted or old (run: make flash-radio)";
+    loaded = true;
     return nullptr;
 }
-
-void RadioModule::release() { current = User::Nobody; }

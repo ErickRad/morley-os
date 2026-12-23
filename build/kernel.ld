@@ -2,7 +2,7 @@ ENTRY(_resetVector)
 
 MEMORY
 {
-    /* the last 47 KB of IRAM and 13 KB of dram2 belong to the radio module (radio/radio.ld) */
+    /* the last 47 KB of IRAM and 7 KB of dram2 belong to the radio module (radio/radio.ld) */
     iram_seg (RWX) : ORIGIN = 0x40080000, LENGTH = 0x14400
     /* constants and code of the programs, seen through the flash cache */
     flash_const (R) : ORIGIN = 0x3F400000, LENGTH = 0x10000
@@ -11,6 +11,10 @@ MEMORY
     flash_image (R) : ORIGIN = 0x40000, LENGTH = 0x1C0000
     /* 16 bytes earlier than the bank, for the header of a heap block that starts exactly there */
     dram_seg (RW)  : ORIGIN = 0x3FFAFFF0, LENGTH = 0x30010
+    /* end of the memory of the radio module */
+    dram4_seg (RW) : ORIGIN = 0x3FFFC800, LENGTH = 0x1800
+    /* between the variables of the ROM for each core */
+    dram3_seg (RW) : ORIGIN = 0x3FFE0440, LENGTH = 0x3AE0
     /* the ROM uses the start of this bank, and more of it only while booting */
     dram2_seg (RW) : ORIGIN = 0x3FFE4400, LENGTH = 0x16800
 }
@@ -116,7 +120,7 @@ SECTIONS
     {
         _heapStart = .;
 
-        . += 0x18000;
+        . += 0x1A000;
 
         _heapEnd = .;
     } > dram_seg
@@ -216,6 +220,16 @@ SECTIONS
         *(.dram2)
     } > dram2_seg
 
+
+    .dram3 (NOLOAD) :
+    {
+        *(.dram3)
+    } > dram3_seg
+
+    .dram4 (NOLOAD) :
+    {
+        *(.dram4)
+    } > dram4_seg
 
     /DISCARD/ :
     {

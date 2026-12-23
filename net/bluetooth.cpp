@@ -12,8 +12,6 @@
 #include "mutex.h"
 #include "scheduler.h"
 #include "semaphore.h"
-#include "station.h"
-#include "wifi.h"
 
 /* first byte of the HCI packets */
 #define PACKET_COMMAND 1
@@ -696,8 +694,6 @@ const char* Bluetooth::start(const char* name) {
     ownName[length] = '\0';
     attributes[NAME_HANDLE - 1].length = length;
 
-    if (!Station::suspend()) return "the Wi-Fi did not stop";
-    Wifi::stop();
     const char* problem = BluetoothController::start();
     if (problem == nullptr) {
         room = Semaphore(0, 64);
@@ -709,9 +705,7 @@ const char* Bluetooth::start(const char* name) {
         if (threadRunning && configure()) return nullptr;
         problem = threadRunning ? "the controller refused a command" : "out of memory";
         stop();
-        return problem;
     }
-    Station::resume();
     return problem;
 }
 
@@ -724,7 +718,6 @@ void Bluetooth::stop() {
     while (threadRunning) Scheduler::sleepTicks(1);
     BluetoothController::stop();
     connected = subscribed = false;
-    Station::resume();
 }
 
 const char* Bluetooth::scan(Device* devices, u32 capacity, u32* count, u32 milliseconds, bool (*proceed)(u32)) {

@@ -42,19 +42,6 @@ public:
     static void leave();
 
     /**
-     * @brief Leaves the network for some time, so the radio can be used for something else.
-     * @return false if the network thread did not stop
-     * @author Érick Radmann
-     */
-    static bool suspend();
-
-    /**
-     * @brief Joins again the network left by suspend, if there was one.
-     * @author Érick Radmann
-     */
-    static void resume();
-
-    /**
      * @brief Progress of the connection.
      * @return current state; the radio is free in Off and Failed
      * @author Érick Radmann

@@ -45,7 +45,6 @@
 #define KEEPALIVE_MS       20000u
 #define RETRY_FIRST_MS     1000u
 #define RETRY_LAST_MS      60000u
-#define SUSPEND_MS         5000u
 
 /**
  * @brief Network to join.
@@ -526,6 +525,8 @@ const char* Station::join(const char* name, const u8* key, bool persistent) {
     u32 length = 0;
     while (name[length] != '\0') length++;
     if (length == 0 || length > 32) return "the network name must have 1 to 32 characters";
+    const char* problem = Wifi::start();
+    if (problem != nullptr) return problem;
     if (!Ip::prepare()) return "out of memory";
     Target next = {};
     copy((u8*)next.name, (const u8*)name, length);
@@ -536,7 +537,7 @@ const char* Station::join(const char* name, const u8* key, bool persistent) {
     wanted = next;
     currentState = State::Joining; /* the radio is busy from now on */
     wantedVersion = wantedVersion + 1;
-    if (!threadCreated) threadCreated = Scheduler::createThread("net", run, nullptr, 15, 6144, CORE_PRO, true) > 0;
+    if (!threadCreated) threadCreated = Scheduler::createThread("net", run, nullptr, 15, 6144, CORE_PRO, true, true) > 0;
     if (threadCreated) return nullptr;
     currentState = State::Off;
     return "out of memory";
@@ -545,31 +546,6 @@ const char* Station::join(const char* name, const u8* key, bool persistent) {
 void Station::leave() {
     if (!threadCreated) return;
     wanted.active = false;
-    wantedVersion = wantedVersion + 1;
-}
-
-static bool isSuspended;
-
-bool Station::suspend() {
-    isSuspended = threadCreated && wanted.active;
-    leave();
-    for (u32 waited = 0; waited < SUSPEND_MS; waited++) {
-        if (!threadCreated || (version == wantedVersion && currentState == State::Off)) {
-            Ip::release();
-            return true;
-        }
-        Scheduler::sleepTicks(1);
-    }
-    resume();
-    return false;
-}
-
-void Station::resume() {
-    if (!isSuspended) return;
-    isSuspended = false;
-    if (wanted.active) return; /* another network was asked for meanwhile */
-    wanted.active = true;
-    currentState = State::Joining;
     wantedVersion = wantedVersion + 1;
 }
 

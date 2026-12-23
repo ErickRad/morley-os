@@ -3,7 +3,7 @@
 
   tools/make-radio.py radio.elf OBJCOPY radio.mrf
 
-The Bluetooth module also has constants and code that run from flash: they go 64 and 128 KB after the start.
+The Bluetooth's constants and code run from flash: they go 64 and 128 KB after the start.
 
 @author Érick Radmann
 """

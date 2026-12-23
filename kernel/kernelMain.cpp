@@ -111,7 +111,7 @@ extern "C" void kernelBootCore0() {
     else if (Persist::load()) Log("flash") << "saved files restored, " << Vfs::usedNodes() << " nodes";
     else Log("flash") << "no saved files";
 
-    bool threadsOk = Scheduler::createThread("idle-core0", idleTaskCore0, nullptr, 0, 2048, CORE_PRO, true) > 0;
+    bool threadsOk = Scheduler::createThread("idle-core0", idleTaskCore0, nullptr, 0, 1024, CORE_PRO, true) > 0;
     threadsOk = Scheduler::createThread("shell", &Shell::runLoop, nullptr, 10, 16384, CORE_PRO, true) > 0 && threadsOk;
     if (!threadsOk) KernelLog::Line("sched", KernelLog::Level::Error) << "could not create the system threads";
 
@@ -135,7 +135,7 @@ extern "C" void kernelBootCore0() {
  * @author Érick Radmann
  */
 extern "C" void kernelBootCore1() {
-    Scheduler::createThread("idle-core1", idleTaskCore1, nullptr, 0, 2048, CORE_APP, true);
+    Scheduler::createThread("idle-core1", idleTaskCore1, nullptr, 0, 1024, CORE_APP, true);
     appCpuReady = true;
     TimerDriver::initPeriodicTickAppCpu(1000000u / KERNEL_TICK_HZ);
     Scheduler::startSchedulingOnThisCore();

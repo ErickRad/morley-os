@@ -9,7 +9,7 @@
 #include "kernelTypes.h"
 
 /**
- * @brief Host side of the Bluetooth. It uses the same radio as the Wi-Fi, so only one of them is on.
+ * @brief Host side of the Bluetooth. It shares the antenna with the Wi-Fi, frame by frame.
  *
  * While it is on, the board announces itself and offers the Nordic UART service, known by phone and PC programs.
  * SECURITY: the link has no password or encryption of its own; the only thing served on it is SSH.

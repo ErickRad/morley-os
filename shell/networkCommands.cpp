@@ -451,7 +451,7 @@ static bool download(const char* cmd, const char* url) {
         return false;
     }
     if (!connectTo(cmd, host, port)) return false;
-    static char header[2048]; /* first the request, which must leave in one piece, and then the answer */
+    __attribute__((section(".dram3"))) static char header[2048]; /* first the request, which must leave in one piece, and then the answer */
     /* with 1.0 the server closes the connection at the end, and does not split the page */
     const char* const parts[] = {
         "GET ", *url == '/' ? url : "/",
@@ -634,7 +634,6 @@ void cmdBluetooth(u32 argc, char* argv[]) {
     const char* problem = nullptr;
     if (argc == 2 && strEqual(argv[1], "on")) {
         if (Bluetooth::status().on) return outLine("already on");
-        if (overNetwork) return fail("bluetooth", "it turns the Wi-Fi off, and this session depends on it; use the serial console");
         VfsNode* file = Vfs::resolvePath(Vfs::getRoot(), "/etc/hostname");
         char name[30] = "morley";
         for (u32 i = 0; file != nullptr && i < file->dataSize && i + 1 < sizeof(name); i++) {
@@ -645,7 +644,7 @@ void cmdBluetooth(u32 argc, char* argv[]) {
         }
         problem = Bluetooth::start(name);
         if (problem != nullptr) return fail("bluetooth", problem);
-        out("Bluetooth on, Wi-Fi off. The board is announced as ");
+        out("Bluetooth on. The board is announced as ");
         outLine(name);
         return;
     }

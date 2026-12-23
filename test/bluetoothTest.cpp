@@ -27,9 +27,6 @@ void Semaphore::give() { if (count < limit) count = count + 1; }
 u32 Scheduler::currentTick() { return 0; }
 void Scheduler::sleepTicks(u32) {}
 s32 Scheduler::createThread(const char*, ThreadEntryFunc, void*, u32, u32, u32, bool, bool) { return 1; }
-bool Station::suspend() { return true; }
-void Station::resume() {}
-void Wifi::stop() {}
 const char* BluetoothController::start() { return nullptr; }
 void BluetoothController::stop() {}
 u32 BluetoothController::receive(u8*, u32) { return 0; }

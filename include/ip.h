@@ -97,10 +97,11 @@ public:
     static void linkDown(bool keepConnection);
 
     /**
-     * @brief Returns the memory of the connections, while the network thread is stopped. They take it again when needed.
+     * @brief Moves the data of the connections out of the memory lent by kernelHeapBorrow, which the Bluetooth needs.
+     * @return false if there is no other room
      * @author Érick Radmann
      */
-    static void release();
+    static bool leaveBorrowed();
 
     /**
      * @brief Handles a packet.

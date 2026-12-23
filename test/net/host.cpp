@@ -68,8 +68,7 @@ bool Semaphore::take(u32) { return false; }
 void Semaphore::give() {}
 void Interrupts::enable(u32) {}
 void Interrupts::disable(u32) {}
-const char* RadioModule::load(User) { return nullptr; }
-void RadioModule::release() {}
+const char* RadioModule::load() { return nullptr; }
 void Interrupts::attach(u32, InterruptHandler, void*) {}
 
 bool Radio::receive(Wifi::FrameFn handler) {

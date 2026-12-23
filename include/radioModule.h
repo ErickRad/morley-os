@@ -1,6 +1,6 @@
 /**
  * @file radioModule.h
- * @brief Loads the code that drives the radio: Wi-Fi or Bluetooth, one at a time.
+ * @brief Loads the code that drives the radio, for the Wi-Fi and the Bluetooth.
  * @author Érick Radmann
  */
 
@@ -9,30 +9,39 @@
 #include "kernelTypes.h"
 
 /**
- * @brief Memory shared by the two radio modules (radio/), built for the windowed ABI and kept in flash.
+ * @brief Module built for the windowed ABI (radio/), kept in flash. Part of it is copied to RAM and the rest runs from flash.
  * @author Érick Radmann
  */
 class RadioModule {
 public:
-    static const u32 DATA_START = 0x3FFFAC00u; /* must match radio/radio.ld and radio/bluetooth.ld */
-
     /**
-     * @brief Who may use the radio.
+     * @brief Functions of the module; the layout must match radioEntry in radio/radioModule.c.
      * @author Érick Radmann
      */
-    enum class User : u32 { Nobody, Wifi, Bluetooth };
+    struct Entry {
+        u32 start;
+        u32 setChannel;
+        u32 adjustPower;
+        u32 antenna;
+        u32 bluetoothStart;
+        u32 bluetoothStop;
+        u32 bluetoothSend;
+    };
 
     /**
-     * @brief Loads a module. Its functions are in the table at DATA_START.
-     * @param user module to load
+     * @brief Loads the module; later calls do nothing. Only the shell thread may call it, because it reads the flash.
      * @return nullptr, or the reason it failed
      * @author Érick Radmann
      */
-    static const char* load(User user);
+    static const char* load();
 
     /**
-     * @brief Allows the other module to be loaded.
+     * @brief Functions of the module, after load.
+     * @return table
      * @author Érick Radmann
      */
-    static void release();
+    static const Entry& entry() { return *(const Entry*)DATA_START; }
+
+private:
+    static const u32 DATA_START = 0x3FFFAC00u; /* must match radio/radio.ld */
 };

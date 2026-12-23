@@ -22,7 +22,7 @@ public:
     static const HeapPlace places[3];
 
     /**
-     * @brief Loads and starts the controller. The Wi-Fi must be off.
+     * @brief Starts the controller, and the radio if the Wi-Fi did not. Only for the shell thread.
      * @return nullptr, or the reason it failed
      * @author Érick Radmann
      */

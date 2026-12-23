@@ -1739,7 +1739,8 @@ const u32 commandCount = sizeof(commands) / sizeof(commands[0]);
 /* ----------------------------------------------------------- command line */
 
 static char lineBuffer[SHELL_LINE_MAX];
-static char historyLines[SHELL_HISTORY_MAX][SHELL_LINE_MAX];
+/* in memory that is not cleared at boot; historyCount tells what is valid */
+__attribute__((section(".dram4"))) static char historyLines[SHELL_HISTORY_MAX][SHELL_LINE_MAX];
 static u32 historyCount = 0; /* total typed so far; the buffer is circular */
 
 /**

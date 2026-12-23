@@ -166,7 +166,7 @@ static bool hasTerminal;
 static bool hasCommand;
 static char command[SHELL_LINE_MAX];
 static u32 peerChannel, peerWindow, peerMaxData;
-static u8 input[WINDOW_SIZE];
+__attribute__((section(".dram4"))) static u8 input[WINDOW_SIZE];
 static u32 inputRead, inputWritten;
 static u32 consumed;                 /* bytes read and not yet returned to the client's window */
 static u8 output[MAX_DATA];

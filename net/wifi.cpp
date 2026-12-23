@@ -61,16 +61,14 @@
 #define TX_ACK_TIME_US 60u
 #define TX_ATTEMPTS    16u
 #define TX_LIMIT_US    120000u
+#define TX_ANTENNA_MS  8u    /* an exchange of the Bluetooth is shorter */
 #define FRAME_RETRY    0x08
-
-#define DPORT_CORE_RST_EN_REG 0x3FF000D0u
-#define MODEM_RESETS          0x21Du
 
 #define EFUSE_MAC_LOW_REG  0x3FF5A004u
 #define EFUSE_MAC_HIGH_REG 0x3FF5A008u
 
 #define BUFFER_BYTES 1600u
-#define BUFFERS      5u
+#define BUFFERS      8u
 #define CHANNELS     13u
 #define LISTEN_MS    250u /* a network announces itself about every 100 ms */
 
@@ -83,18 +81,6 @@
 #define TAG_NAME             0
 #define TAG_CHANNEL          3
 #define TAG_RSN              48
-
-/**
- * @brief Start of the module's data; the layout must match radioEntry in radio/radioModule.c.
- * @author Érick Radmann
- */
-struct RadioEntry {
-    u32 start;
-    u32 setChannel;
-    u8* receiveMemory;
-    u32 receiveBytes;
-    u32 adjustPower;
-};
 
 /**
  * @brief Receive descriptor read and written by the MAC.
@@ -110,6 +96,8 @@ struct Descriptor {
     Descriptor* next;
 };
 
+Mutex Wifi::antenna;
+bool Wifi::isShared;
 static bool started;
 static Semaphore received, sent;
 
@@ -128,7 +116,11 @@ static Rate rates[] = { { 0x8, 48, { 99, 60 } }, { 0xD, 36, { 100, 80 } }, { 0x9
 static Descriptor* chainFirst;
 static Descriptor* chainLast;
 
-#define ENTRY ((const RadioEntry*)RadioModule::DATA_START)
+/** In memory that the ROM uses only while booting. */
+__attribute__((section(".dram3"))) static struct {
+    u8 buffers[BUFFERS][BUFFER_BYTES];
+    Descriptor descriptors[BUFFERS];
+} receiveMemory;
 
 /**
  * @brief Interrupt handler of the MAC: wakes up who waits for a frame or for the end of a transmission.
@@ -146,9 +138,9 @@ static void onEvent(void*) {
  * @author Érick Radmann
  */
 static void setupReceive() {
-    Descriptor* descriptors = (Descriptor*)(ENTRY->receiveMemory + BUFFERS * BUFFER_BYTES);
+    Descriptor* descriptors = receiveMemory.descriptors;
     for (u32 i = 0; i < BUFFERS; i++) {
-        descriptors[i] = { BUFFER_BYTES, BUFFER_BYTES, 0, 0, 1, ENTRY->receiveMemory + i * BUFFER_BYTES,
+        descriptors[i] = { BUFFER_BYTES, BUFFER_BYTES, 0, 0, 1, receiveMemory.buffers[i],
                            i + 1 < BUFFERS ? &descriptors[i + 1] : nullptr };
     }
     chainFirst = &descriptors[0];
@@ -187,7 +179,8 @@ void Wifi::listenTo(const u8* bssid) {
 }
 
 void Wifi::tune(u32 channel) {
-    windowedCallAsm(ENTRY->setChannel, channel);
+    MutexGuard guard(antenna);
+    windowedCallAsm(RadioModule::entry().setChannel, channel);
 }
 
 /**
@@ -216,12 +209,11 @@ static void recycle(Descriptor* d) {
 
 const char* Wifi::start() {
     if (started) return nullptr;
-    const char* problem = RadioModule::load(RadioModule::User::Wifi);
+    const char* problem = RadioModule::load();
     if (problem != nullptr) return problem;
-    if (ENTRY->receiveBytes < BUFFERS * (BUFFER_BYTES + sizeof(Descriptor))) return "the radio module is old (run: make flash-radio)";
     u32 begin = ClockDriver::micros();
     /* shortcut: blocks core 0 for 60 ms, so bytes arriving on the UART may be lost; save the calibration in flash if it matters */
-    s32 error = windowedCallAsm(ENTRY->start, 0);
+    s32 error = windowedCallAsm(RadioModule::entry().start, 0);
     if (error != 0) return "the radio did not start";
     KernelLog::Line("wifi") << "radio calibrated in " << (ClockDriver::micros() - begin) / 1000 << " ms";
     setupReceive();
@@ -231,15 +223,6 @@ const char* Wifi::start() {
     Interrupts::enable(CPU_INTERRUPT_LINE_WIFI);
     started = true;
     return nullptr;
-}
-
-void Wifi::stop() {
-    if (!started) return;
-    started = false;
-    Interrupts::disable(CPU_INTERRUPT_LINE_WIFI);
-    setRegBits(DPORT_CORE_RST_EN_REG, MODEM_RESETS); /* the MAC stops writing to the memory of the module */
-    clearRegBits(DPORT_CORE_RST_EN_REG, MODEM_RESETS);
-    RadioModule::release();
 }
 
 bool Wifi::parseBeacon(const u8* frame, u32 length, Network* n) {
@@ -373,6 +356,20 @@ static Rate* chooseRate(u32 length, u32 attempt) {
     return best;
 }
 
+/**
+ * @brief Takes the antenna from the Bluetooth, or gives it back, between two of its exchanges.
+ * @param toWifi 1 to take it, 0 to give it back
+ * @return false if the Bluetooth did not leave it
+ * @author Érick Radmann
+ */
+static bool moveAntenna(u32 toWifi) {
+    for (u32 waited = 0; windowedCallAsm(RadioModule::entry().antenna, toWifi) != 0; waited++) {
+        if (waited >= TX_ANTENNA_MS && toWifi != 0) return false;
+        Scheduler::sleepTicks(1);
+    }
+    return true;
+}
+
 bool Wifi::transmit(u8* frame, u32 length) {
     static u32 sequence, count;
     bool wantAck = (frame[4] & 1) == 0;
@@ -384,14 +381,19 @@ bool Wifi::transmit(u8* frame, u32 length) {
     for (u32 attempt = 0; attempt < TX_ATTEMPTS && !ok; attempt++) {
         u32 window = 16u << (attempt < 6 ? attempt : 6);
         Rate* rate = wantAck ? chooseRate(length, attempt) : nullptr;
-        ok = transmitOnce(&d, length + 4, wantAck, readReg32(RNG_DATA_REG) & (window - 1), wantAck ? rate->code : TX_RATE_FAR);
+        {
+            MutexGuard guard(antenna);
+            if (isShared && !moveAntenna(1)) continue;
+            ok = transmitOnce(&d, length + 4, wantAck, readReg32(RNG_DATA_REG) & (window - 1), wantAck ? rate->code : TX_RATE_FAR);
+            if (isShared) moveAntenna(0);
+        }
         if (wantAck) {
             u8& chance = rate->chance[length < TX_SHORT];
             chance = (u8)(ok ? chance + (255 - chance) / 8 : chance - chance / 8);
         }
         frame[1] |= FRAME_RETRY;
     }
-    if (count++ % 4 == 0) windowedCallAsm(ENTRY->adjustPower, 0);
+    if (count++ % 4 == 0) windowedCallAsm(RadioModule::entry().adjustPower, 0);
     return ok;
 }
 

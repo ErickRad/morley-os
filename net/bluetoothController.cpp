@@ -9,10 +9,11 @@
 #include "bluetoothController.h"
 #include "hwRegs.h"
 #include "interrupts.h"
-#include "mutex.h"
+#include "ip.h"
 #include "radioModule.h"
 #include "scheduler.h"
 #include "semaphore.h"
+#include "wifi.h"
 
 #define TASK_PRIORITY   20u
 #define TASK_EXTRA      1536u /* bytes of stack for the kernel, besides what the library asks for */
@@ -28,17 +29,6 @@
 const HeapPlace BluetoothController::places[3] = { { 0x3FFB0000u, 0x3FFB2730u },   /* exchange with the circuits */
                                                    { 0x3FFB8000u, 0x3FFB9A20u },   /* variables of the ROM */
                                                    { 0x3FFBDB28u, 0x3FFBDB5Cu } };
-
-/**
- * @brief Start of the module's data; the layout must match bluetoothEntry in radio/bluetoothModule.c.
- * @author Érick Radmann
- */
-struct BluetoothEntry {
-    u32 start;
-    u32 stop;
-    u32 send;
-};
-#define ENTRY ((const BluetoothEntry*)RadioModule::DATA_START)
 
 /**
  * @brief Function of the library, for the windowed ABI.
@@ -222,8 +212,10 @@ static void freeMemory(u32 placesTaken) {
 }
 
 const char* BluetoothController::start() {
+    const char* problem = Wifi::start(); /* it turns the radio on */
+    if (problem != nullptr) return problem;
     u32 taken = 0;
-    while (taken < 3 && kernelHeapTake(&places[taken])) {
+    while (Ip::leaveBorrowed() && taken < 3 && kernelHeapTake(&places[taken])) {
         for (u32 at = places[taken].start; at < places[taken].end; at += 4) *(volatile u32*)at = 0;
         taken++;
     }
@@ -233,19 +225,24 @@ const char* BluetoothController::start() {
         freeMemory(taken);
         return "the memory it needs is in use (remove files from /tmp, or run sync and reboot)";
     }
-    const char* problem = RadioModule::load(RadioModule::User::Bluetooth);
-    if (problem == nullptr && windowedRunAsm(ENTRY->start, (u32)services) != 0) {
-        problem = "the controller did not start";
-        stop();
-        return problem;
+    bool ok;
+    {
+        MutexGuard guard(Wifi::antenna);
+        ok = windowedRunAsm(RadioModule::entry().bluetoothStart, (u32)services) == 0;
+        Wifi::isShared = ok;
     }
-    if (problem != nullptr) freeMemory(taken);
-    return problem;
+    if (ok) return nullptr;
+    stop();
+    return "the controller did not start";
 }
 
 void BluetoothController::stop() {
     MutexGuard guard(sending);
-    windowedRunAsm(ENTRY->stop, 0);
+    {
+        MutexGuard radio(Wifi::antenna);
+        windowedRunAsm(RadioModule::entry().bluetoothStop, 0);
+        Wifi::isShared = false;
+    }
     for (u32 line = 0; line < LINES; line++) {
         if (handlers[line].function == 0) continue;
         if (line != CPU_INTERRUPT_LINE_SOFTWARE) Interrupts::disable(line);
@@ -253,7 +250,6 @@ void BluetoothController::stop() {
         handlers[line] = {};
     }
     Scheduler::sleepTicks(3); /* the threads it ended still have their memory */
-    RadioModule::release();
     freeMemory(3);
 }
 
@@ -264,7 +260,7 @@ bool BluetoothController::send(const u8* packet, u32 length) {
         u32 length;
     } p = { packet, length };
     for (u32 waited = 0; waited < SEND_LIMIT_MS; waited++) {
-        if (windowedRunAsm(ENTRY->send, (u32)&p) != 0) return true;
+        if (windowedRunAsm(RadioModule::entry().bluetoothSend, (u32)&p) != 0) return true;
         Scheduler::sleepTicks(1);
     }
     return false;

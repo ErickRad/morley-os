@@ -2,8 +2,8 @@
  * @file bluetoothModule.c
  * @brief Bluetooth module: Espressif's controller library and the services it expects from an operating system.
  *
- * Built for the windowed ABI, like radioModule.c, and loaded in the same memory, so only one of them runs at a time.
- * The kernel (net/bluetoothController.cpp) calls the functions in bluetoothEntry and gives the services in KernelServices.
+ * Built for the windowed ABI and linked with radioModule.c, which turns the radio on and shares the antenna.
+ * The kernel (net/bluetoothController.cpp) calls the functions in radioEntry and gives the services in KernelServices.
  * The controller is used only for Bluetooth Low Energy. The start sequence and the table of services follow
  * ESP-IDF 6.1, components/bt/controller/esp32/bt.c, Copyright 2015-2025 Espressif Systems, Apache-2.0.
  * @author Érick Radmann
@@ -11,24 +11,18 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "bluetoothModule.h"
 
 #define REG(address) (*(volatile uint32_t*)(address))
 #define IN_RAM __attribute__((section(".iram1"), noinline))
 
 #define DPORT_WIFI_CLK_EN_REG 0x3FF000CC
-#define DPORT_CORE_RST_EN_REG 0x3FF000D0
 #define DPORT_PRO_INTERRUPT_MAP 0x3FF00104 /* one register for each source */
-#define RTC_CNTL_DIG_PWC_REG  0x3FF48084
-#define RTC_CNTL_DIG_ISO_REG  0x3FF48088
 #define EFUSE_MAC_LOW_REG     0x3FF5A004
 #define EFUSE_MAC_HIGH_REG    0x3FF5A008
 #define RNG_DATA_REG          0x3FF75144
 
-#define RADIO_CLOCKS     0x000003C9 /* shared by Wi-Fi and Bluetooth */
 #define BLUETOOTH_CLOCKS 0x00030800
-#define MODEM_RESETS     0x0000021D
-#define FULL_CALIBRATION 2
-#define NO_SAVED_DATA    1
 
 #define OSI_VERSION 0x00010005
 #define OSI_MAGIC   0xFADEBEAD
@@ -37,21 +31,6 @@
 #define OPTION_DUPLICATES (1u << 3)
 #define OPTION_RESERVED   (1u << 4)
 
-/** Functions of the kernel, which use the CALL0 ABI; the layout must match net/bluetoothController.cpp. */
-struct KernelServices {
-    void* semaphoreCreate; /* (limit, initial) */
-    void* semaphoreDelete; /* (semaphore) */
-    void* semaphoreTake;   /* (semaphore, milliseconds) */
-    void* semaphoreGive;   /* (semaphore) */
-    void* taskCreate;      /* (function, argument, stack bytes, name) */
-    void* taskDelete;      /* (task or 0) */
-    void* allocate;        /* (bytes) */
-    void* release;         /* (pointer) */
-    void* attach;          /* (line, function, argument) */
-    void* enable;          /* (mask of lines) */
-    void* raise;           /* (line) */
-    void* received;        /* (packet, length) */
-};
 static struct KernelServices kernel;
 
 /**
@@ -131,15 +110,10 @@ void sdk_config_set_uart_flow_ctrl_enable(bool enable);
 bool API_vhci_host_check_send_available(void);
 void API_vhci_host_send_packet(uint8_t* data, uint16_t length);
 int API_vhci_host_register_callback(const void* callbacks);
-int register_chipv7_phy(const uint8_t* initData, void* calibration, int mode);
 void coex_bt_high_prio(void);
-void ets_delay_us(uint32_t microseconds);
 uint32_t esp_dport_access_reg_read(uint32_t address);
-extern uint32_t g_ticks_per_us_pro;
 extern uint32_t _data_start_btdm, _data_end_btdm;
 extern uint32_t* _data_start_btdm_rom;
-
-#include "phyInitData.h"
 
 /* ------------------------------------------------------------ interrupts */
 
@@ -701,19 +675,13 @@ IN_RAM static int onPacket(uint8_t* data, uint16_t length) {
 }
 static const void* callbacks[] = { onRoom, onPacket };
 
-/** Packet to send. */
-struct Packet {
-    uint8_t* data;
-    uint32_t length;
-};
-
 /**
  * @brief Hands a packet to the controller.
  * @param p packet, with its type in the first byte
  * @return 1, or 0 if there is no room now
  * @author Érick Radmann
  */
-static int bluetoothSend(struct Packet* p) {
+int bluetoothSend(struct Packet* p) {
     if (!API_vhci_host_check_send_available()) return 0;
     API_vhci_host_send_packet(p->data, (uint16_t)p->length);
     return 1;
@@ -721,31 +689,21 @@ static int bluetoothSend(struct Packet* p) {
 
 static bool initialized, enabled;
 
-/** Registers changed by coex_bt_high_prio, which gives the antenna to the Bluetooth; the Wi-Fi cannot send after that. */
+/** Registers changed by coex_bt_high_prio, which gives the antenna to the Bluetooth except during radioAntenna(1). */
 static uint32_t* const priorityRegs[] = { (uint32_t*)0x3FF5C080, (uint32_t*)0x3FF5D040, (uint32_t*)0x600041C4, (uint32_t*)0x600310D0,
                                           (uint32_t*)0x60031300, (uint32_t*)0x60033D30, (uint32_t*)0x60033D38, (uint32_t*)0x60033D40 };
 #define PRIORITY_REGS (sizeof(priorityRegs) / sizeof(priorityRegs[0]))
 static uint32_t priorityBefore[PRIORITY_REGS];
 
 /**
- * @brief Powers and calibrates the radio, and starts the controller.
+ * @brief Starts the controller; the radio is already on.
  * @param given functions of the kernel
  * @return 0, or the number of the step that failed
  * @author Érick Radmann
  */
-static int bluetoothStart(const struct KernelServices* given) {
-    static uint32_t calibration[476];
+int bluetoothStart(const struct KernelServices* given) {
     static void* table[63];
     kernel = *given;
-    g_ticks_per_us_pro = 240;
-
-    REG(RTC_CNTL_DIG_PWC_REG) &= ~(1u << 17);
-    REG(DPORT_WIFI_CLK_EN_REG) |= RADIO_CLOCKS;
-    ets_delay_us(10);
-    REG(DPORT_CORE_RST_EN_REG) |= MODEM_RESETS;
-    REG(DPORT_CORE_RST_EN_REG) &= ~MODEM_RESETS;
-    REG(RTC_CNTL_DIG_ISO_REG) &= ~(1u << 28);
-
     /* variables of the ROM, which can only be read 32 bits at a time; the kernel already cleared the others */
     const volatile uint32_t* from = _data_start_btdm_rom;
     for (volatile uint32_t* p = &_data_start_btdm; p < &_data_end_btdm; p++) *p = *from++;
@@ -764,11 +722,6 @@ static int bluetoothStart(const struct KernelServices* given) {
     if (btdm_controller_init(OPTION_DUPLICATES | OPTION_RESERVED, &settings) != 0) return 2;
     initialized = true;
 
-    uint32_t state;
-    __asm__ volatile("rsil %0, 5" : "=r"(state));
-    int error = register_chipv7_phy(phyInitData, calibration, FULL_CALIBRATION);
-    __asm__ volatile("wsr.ps %0; rsync" :: "r"(state));
-    if (error != 0 && error != NO_SAVED_DATA) return 3;
     for (unsigned i = 0; i < PRIORITY_REGS; i++) priorityBefore[i] = esp_dport_access_reg_read((uint32_t)priorityRegs[i]);
     coex_bt_high_prio();
     sdk_config_set_bt_pll_track_enable(true);
@@ -784,7 +737,7 @@ static int bluetoothStart(const struct KernelServices* given) {
  * @return always 0
  * @author Érick Radmann
  */
-static int bluetoothStop(int unused) {
+int bluetoothStop(int unused) {
     (void)unused;
     if (enabled) btdm_controller_disable();
     if (initialized) btdm_controller_deinit();
@@ -793,29 +746,10 @@ static int bluetoothStop(int unused) {
     }
     enabled = initialized = false;
     REG(DPORT_WIFI_CLK_EN_REG) &= ~BLUETOOTH_CLOCKS;
-    REG(DPORT_CORE_RST_EN_REG) |= MODEM_RESETS;
     return 0;
 }
 
-/** What the kernel may use; the layout must match net/bluetoothController.cpp. */
-__attribute__((section(".entry"), used)) const struct {
-    int (*start)(const struct KernelServices* given);
-    int (*stop)(int unused);
-    int (*send)(struct Packet* p);
-} bluetoothEntry = { bluetoothStart, bluetoothStop, bluetoothSend };
-
 /* Services the PHY library expects */
-
-/**
- * @brief Reads a register safely while the other core uses the APB bus.
- * @param address register address
- * @return value read
- * @author Érick Radmann
- */
-IN_RAM uint32_t esp_dport_access_reg_read(uint32_t address) {
-    (void)REG(0x3FF40078);
-    return REG(address);
-}
 
 /**
  * @brief Blocks interrupts for the PHY library.
@@ -828,21 +762,3 @@ IN_RAM void phy_enter_critical(void) { interruptDisable(); }
  * @author Érick Radmann
  */
 IN_RAM void phy_exit_critical(void) { interruptRestore(); }
-
-/**
- * @brief Drops the library's debug messages.
- * @param format not used
- * @return always 0
- * @author Érick Radmann
- */
-int phy_printf(const char* format, ...) {
-    (void)format;
-    return 0;
-}
-
-/**
- * @brief Crystal frequency.
- * @return MHz
- * @author Érick Radmann
- */
-int rtc_get_xtal(void) { return 40; }

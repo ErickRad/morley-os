@@ -1142,12 +1142,22 @@ void Ip::linkDown(bool keepConnection) {
     if (!keepConnection) dropAll();
 }
 
-void Ip::release() {
+bool Ip::leaveBorrowed() {
     for (Connection& c : connections) {
-        if (c.taken) continue;
-        kernelHeapFree(c.inData);
-        c.inData = nullptr;
+        if (c.inData == nullptr) continue;
+        u8* other = kernelHeapAlloc(2 * BUFFER_SIZE, 4);
+        if (other == nullptr) return false;
+        u32 state = disableIrqReturnState();
+        u8* old = c.inData; /* the network thread frees it when the connection ends */
+        if (old != nullptr) {
+            copy(other, old, 2 * BUFFER_SIZE);
+            c.inData = other;
+            c.outData = other + BUFFER_SIZE;
+        }
+        restoreIrqState(state);
+        kernelHeapFree(old != nullptr ? old : other);
     }
+    return true;
 }
 
 u32 Ip::address() { return linked ? ownAddress : 0; }

@@ -97,7 +97,7 @@ OBJS += $(patsubst %.S,$(BUILD_DIR)/%.o,$(SRCS_ASM))
 ESPTOOL := esptool
 PORT ?= /dev/ttyUSB0
 
-.PHONY: all clean test test-board checktoolchain flash flash-erase flash-model radio flash-radio bluetooth flash-bluetooth run-ram monitor
+.PHONY: all clean test test-board checktoolchain flash flash-erase flash-model radio flash-radio run-ram monitor
 
 all: checktoolchain $(TARGET).elf $(TARGET).bin $(TARGET)_esp.bin
 	$(SIZE) $(TARGET).elf
@@ -197,43 +197,26 @@ flash: $(TARGET)_esp.bin
 flash-model:
 	$(ESPTOOL) --chip esp32 --port $(PORT) write-flash 0x240000 models/stories260K.mlm
 
-# radio module: Espressif's PHY library (windowed ABI) plus a small bridge, kept out of the kernel image
+# radio module: Espressif's PHY and Bluetooth libraries (windowed ABI) plus a small bridge, kept out of the kernel image
 RADIO_LIBS ?= $(HOME)/.platformio/packages/framework-arduinoespressif32-libs/esp32
 RADIO      := $(OUT_DIR)/radio
+RADIO_SRC  := radio/radioModule.c radio/bluetoothModule.c
 
 radio: $(RADIO).mrf
 
-$(RADIO).mrf: radio/radioModule.c radio/phyInitData.h radio/radio.ld tools/make-radio.py
+$(RADIO).mrf: $(RADIO_SRC) radio/bluetoothModule.h radio/phyInitData.h radio/radio.ld tools/make-radio.py
 	@mkdir -p $(OUT_DIR)
-	$(CC) -mabi=windowed -mlongcalls -mtext-section-literals -ffreestanding -std=c11 -Wall -Wextra -Os \
+	$(CC) -mabi=windowed -mlongcalls -mtext-section-literals -ffreestanding -std=gnu11 -Wall -Wextra -Os \
 		-ffunction-sections -fdata-sections -nostdlib -Wl,--gc-sections -Wl,-e,radioEntry \
-		-Wl,-T,radio/radio.ld -Wl,-Map,$(RADIO).map radio/radioModule.c -L$(RADIO_LIBS)/lib \
-		-Wl,--start-group -lpp -lphy -lrtc -lgcc -Wl,--end-group \
-		-Wl,$(RADIO_LIBS)/ld/esp32.rom.ld -Wl,$(RADIO_LIBS)/ld/esp32.rom.libc-funcs.ld -o $(RADIO).elf
+		-Wl,-T,radio/radio.ld -Wl,-Map,$(RADIO).map $(RADIO_SRC) -L$(RADIO_LIBS)/lib \
+		-Wl,--start-group -lbtdm_app -lpp -lphy -lrtc -lgcc -Wl,--end-group \
+		-Wl,$(RADIO_LIBS)/ld/esp32.rom.ld -Wl,$(RADIO_LIBS)/ld/esp32.rom.libc-funcs.ld \
+		-Wl,$(RADIO_LIBS)/ld/esp32.rom.newlib-nano.ld -Wl,$(RADIO_LIBS)/ld/esp32.rom.libgcc.ld -o $(RADIO).elf
 	tools/make-radio.py $(RADIO).elf $(OBJCOPY) $@
 
 # address must match net/radioModule.cpp
 flash-radio: $(RADIO).mrf
 	$(ESPTOOL) --chip esp32 --port $(PORT) write-flash 0x2A0000 $<
-
-# Bluetooth module: Espressif's controller library, loaded in the place of the radio module; a part runs from flash
-BLUETOOTH := $(OUT_DIR)/bluetooth
-
-bluetooth: $(BLUETOOTH).mrf
-
-$(BLUETOOTH).mrf: radio/bluetoothModule.c radio/phyInitData.h radio/bluetooth.ld tools/make-radio.py
-	@mkdir -p $(OUT_DIR)
-	$(CC) -mabi=windowed -mlongcalls -mtext-section-literals -ffreestanding -std=gnu11 -Wall -Wextra -Os \
-		-ffunction-sections -fdata-sections -nostdlib -Wl,--gc-sections -Wl,-e,bluetoothEntry \
-		-Wl,-T,radio/bluetooth.ld -Wl,-Map,$(BLUETOOTH).map radio/bluetoothModule.c -L$(RADIO_LIBS)/lib \
-		-Wl,--start-group -lbtdm_app -lphy -lrtc -lgcc -Wl,--end-group \
-		-Wl,$(RADIO_LIBS)/ld/esp32.rom.ld -Wl,$(RADIO_LIBS)/ld/esp32.rom.libc-funcs.ld \
-		-Wl,$(RADIO_LIBS)/ld/esp32.rom.newlib-nano.ld -Wl,$(RADIO_LIBS)/ld/esp32.rom.libgcc.ld -o $(BLUETOOTH).elf
-	tools/make-radio.py $(BLUETOOTH).elf $(OBJCOPY) $@
-
-# address must match net/radioModule.cpp
-flash-bluetooth: $(BLUETOOTH).mrf
-	$(ESPTOOL) --chip esp32 --port $(PORT) write-flash 0x2C0000 $<
 
 # runs the kernel from RAM without writing the flash; the programs in flash must be of the same build
 run-ram: $(TARGET)_esp.bin

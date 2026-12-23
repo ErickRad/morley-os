@@ -4,7 +4,7 @@
  * @author Érick Radmann
  */
 #pragma once
-#include "kernelTypes.h"
+#include "mutex.h"
 
 /**
  * @brief Driver of the radio and of the MAC hardware.
@@ -51,17 +51,14 @@ public:
     static bool parseBeacon(const u8* frame, u32 length, Network* network);
 
     /**
-     * @brief Loads, calibrates and starts the radio; later calls do nothing.
+     * @brief Loads, calibrates and starts the radio; later calls do nothing. Only for the shell thread.
      * @return nullptr, or the reason it failed
      * @author Érick Radmann
      */
     static const char* start();
 
-    /**
-     * @brief Turns the radio off and frees its memory for the Bluetooth. Nobody may be using it.
-     * @author Érick Radmann
-     */
-    static void stop();
+    static Mutex antenna; /* held while transmitting, tuning, and turning the Bluetooth on or off */
+    static bool isShared; /* the Bluetooth is on and has the antenna, except while a frame is sent; changed with antenna held */
 
     /**
      * @brief Address of this radio.

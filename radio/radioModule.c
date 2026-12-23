@@ -1,12 +1,13 @@
 /**
  * @file radioModule.c
- * @brief Radio module: the only code built for the windowed ABI, linked with Espressif's PHY library.
+ * @brief Radio module: the only code built for the windowed ABI, linked with Espressif's PHY and Bluetooth libraries.
  *
- * The kernel loads this module from flash and calls the functions in radioEntry
- * through windowedCallAsm, with interrupts blocked on the current core.
+ * The kernel loads this module from flash and calls the functions in radioEntry. The ones of this file run through
+ * windowedCallAsm, with interrupts blocked on the current core; the Bluetooth is in bluetoothModule.c.
  * @author Érick Radmann
  */
 #include <stdint.h>
+#include "bluetoothModule.h"
 
 #define REG(address) (*(volatile uint32_t*)(address))
 
@@ -17,6 +18,8 @@
 #define MAC_CONTROL_REG       0x3FF73CB8
 #define APB_SAFE_REG          0x3FF40078
 
+#define BLUETOOTH_STATE_REG 0x3FF51110
+#define BLUETOOTH_BUSY   (31u << 22) /* an exchange with a device is going on */
 #define WIFI_CLOCKS     0x000007CF /* Wi-Fi bits and the ones shared with Bluetooth */
 #define MODEM_RESETS    0x0000021D /* baseband and MAC, for Wi-Fi and Bluetooth */
 #define WIFI_MAC_RESET  0x00000004
@@ -32,6 +35,9 @@ void disable_wifi_agc(void);
 void enable_wifi_agc(void);
 void tx_pwctrl_background(int unknown0, int unknown1);
 void ets_delay_us(uint32_t microseconds);
+void force_wifi_mode(int stopBluetooth);
+void unforce_wifi_mode(void);
+extern uint32_t force_wifi_mode_on;
 extern uint32_t g_ticks_per_us_pro;
 
 #include "phyInitData.h"
@@ -91,16 +97,32 @@ static int radioAdjustPower(int unused) {
     return 0;
 }
 
-static uint32_t receiveMemory[2016]; /* 5 buffers of 1600 bytes and their descriptors */
+/**
+ * @brief Gives the antenna to the Wi-Fi for a transmission, or back to the Bluetooth, which has priority otherwise.
+ * @param toWifi 1 for the Wi-Fi, 0 for the Bluetooth
+ * @return 0, or 1 if the antenna is in use now and the call must be repeated
+ * @author Érick Radmann
+ */
+static int radioAntenna(int toWifi) {
+    if (toWifi) {
+        if ((REG(BLUETOOTH_STATE_REG) & BLUETOOTH_BUSY) != 0) return 1;
+        force_wifi_mode(0);
+        return 0;
+    }
+    unforce_wifi_mode();
+    return force_wifi_mode_on != 0;
+}
 
-/** What the kernel may use; the layout must match RadioEntry in net/wifi.cpp. */
+/** What the kernel may use; the layout must match RadioModule::Entry in include/radioModule.h. */
 __attribute__((section(".entry"), used)) const struct {
     int (*start)(void);
     int (*setChannel)(int channel);
-    void* receiveMemory;
-    uint32_t receiveBytes;
     int (*adjustPower)(int unused);
-} radioEntry = { radioStart, radioSetChannel, receiveMemory, sizeof(receiveMemory), radioAdjustPower };
+    int (*antenna)(int toWifi);
+    int (*bluetoothStart)(const struct KernelServices* given);
+    int (*bluetoothStop)(int unused);
+    int (*bluetoothSend)(struct Packet* p);
+} radioEntry = { radioStart, radioSetChannel, radioAdjustPower, radioAntenna, bluetoothStart, bluetoothStop, bluetoothSend };
 
 /* Services the libraries expect from the operating system */
 
@@ -110,22 +132,10 @@ __attribute__((section(".entry"), used)) const struct {
  * @return value read
  * @author Érick Radmann
  */
-uint32_t esp_dport_access_reg_read(uint32_t address) {
+__attribute__((section(".iram1"))) uint32_t esp_dport_access_reg_read(uint32_t address) {
     (void)REG(APB_SAFE_REG);
     return REG(address);
 }
-
-/**
- * @brief Does nothing: the module always runs with interrupts blocked.
- * @author Érick Radmann
- */
-void phy_enter_critical(void) {}
-
-/**
- * @brief Does nothing: the module always runs with interrupts blocked.
- * @author Érick Radmann
- */
-void phy_exit_critical(void) {}
 
 /**
  * @brief Drops the library's debug messages.
