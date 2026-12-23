@@ -1,6 +1,6 @@
 /**
  * @file wifi.cpp
- * @brief Wi-Fi receiver implementation (API documented in wifi.h).
+ * @brief Wi-Fi radio implementation (API documented in wifi.h).
  * @author Érick Radmann
  */
 #include "wifi.h"
@@ -13,13 +13,17 @@
 #include "threadContext.h"
 
 #define MODULE_ADDRESS 0x2A0000u /* must match flash-radio in the Makefile */
-#define MODULE_MAGIC   0x3146524Du /* "MRF1" */
+#define MODULE_MAGIC   0x3246524Du /* "MRF2" */
 #define CODE_START     0x40094400u /* must match radio/radio.ld */
 #define CODE_MAX       0xBC00u
 #define DATA_START     0x3FFFAC00u
 #define DATA_MAX       0x3400u
 
-/* MAC registers, from esp32-open-mac */
+/* MAC registers, from esp32-open-mac and esp-wifi-hal */
+#define BSSID_LOW_REG         0x3FF73000u
+#define BSSID_HIGH_REG        0x3FF73004u
+#define BSSID_MASK_LOW_REG    0x3FF73020u
+#define BSSID_MASK_HIGH_REG   0x3FF73024u
 #define MAC_ADDRESS_LOW_REG   0x3FF73040u
 #define MAC_ADDRESS_HIGH_REG  0x3FF73044u
 #define MAC_MASK_LOW_REG      0x3FF73060u
@@ -33,6 +37,36 @@
 #define RX_CHAIN_END          0x3FF00000u
 #define RX_POLICY_REG         0x3FF730D8u
 #define RX_POLICY_ALL_BEACONS 0x110u
+#define CRYPTO_CONTROL_REG    0x3FF73800u
+
+/* first of the five transmit slots */
+#define TX_ERROR_CLEAR_REG    0x3FF73CBCu
+#define TX_ERROR_REG          0x3FF73CC0u
+#define TX_DONE_CLEAR_REG     0x3FF73CC4u
+#define TX_DONE_REG           0x3FF73CC8u
+#define TX_SLOTS_MASK         0x1Fu
+#define TX_ACCESS_REG         0x3FF73D1Cu
+#define TX_ACCESS_MASK        0x0F3FFFFFu /* wait limit, random slots at bit 12, fixed slots at bit 24 */
+#define TX_ACCESS_FIXED       0x02000064u /* gives up after 100 ms: the random wait alone can take 9 */
+#define TX_START_REG          0x3FF73D20u
+#define TX_START_BITS         0xC0600000u
+#define TX_WAIT_ACK           0x01000000u
+#define TX_FORMAT_REG         0x3FF74258u
+#define TX_FORMAT_20MHZ       0x10000000u
+#define TX_FORMAT2_REG        0x3FF7425Cu
+#define TX_DURATION_REG       0x3FF74268u
+#define TX_RESULT_REG         0x3FF74270u
+#define TX_RESULT_ERROR       0xF000u
+
+/* shortcut: each try uses the next speed: 24, 18, 12 and 6 Mbit/s. In a crowded channel the fast ones lose less,
+   because they are shorter, and 6 reaches the furthest. Choose by the losses measured if more speed is needed */
+#define TX_RATES       0xBAE9u /* hardware codes, the first one in the low digit */
+#define TX_RATE_COUNT  4u
+#define TX_RATE_FAR    0x0Bu
+#define TX_ACK_TIME_US 60u
+#define TX_ATTEMPTS    16u
+#define TX_LIMIT_US    120000u
+#define FRAME_RETRY    0x08
 
 #define EFUSE_MAC_LOW_REG  0x3FF5A004u
 #define EFUSE_MAC_HIGH_REG 0x3FF5A008u
@@ -50,6 +84,7 @@
 #define BEACON_TAGS_OFFSET   36u /* header, timestamp, interval and capabilities */
 #define TAG_NAME             0
 #define TAG_CHANNEL          3
+#define TAG_RSN              48
 
 /**
  * @brief Start of the module's data; the layout must match radioEntry in radio/radioModule.c.
@@ -60,6 +95,7 @@ struct RadioEntry {
     u32 setChannel;
     u8* receiveMemory;
     u32 receiveBytes;
+    u32 adjustPower;
 };
 
 /**
@@ -128,12 +164,39 @@ static void setupReceive() {
     chainLast = &descriptors[BUFFERS - 1];
     writeReg32(RX_BASE_REG, (u32)chainFirst);
 
-    u32 low = readReg32(EFUSE_MAC_LOW_REG), high = readReg32(EFUSE_MAC_HIGH_REG); /* stored in reverse order */
-    writeReg32(MAC_ADDRESS_LOW_REG, (high >> 8 & 0xFF) | (high & 0xFF) << 8 | (low >> 24) << 16 | (low >> 16 & 0xFF) << 24);
-    writeReg32(MAC_ADDRESS_HIGH_REG, (low >> 8 & 0xFF) | (low & 0xFF) << 8);
+    u8 a[6];
+    Wifi::ownAddress(a);
+    writeReg32(MAC_ADDRESS_LOW_REG, a[0] | a[1] << 8 | a[2] << 16 | (u32)a[3] << 24);
+    writeReg32(MAC_ADDRESS_HIGH_REG, a[4] | a[5] << 8);
     writeReg32(MAC_MASK_LOW_REG, 0xFFFFFFFFu);
-    writeReg32(MAC_MASK_HIGH_REG, 0xFFFFu | MAC_FILTER_ENABLE);
-    setRegBits(RX_POLICY_REG, RX_POLICY_ALL_BEACONS);
+    writeReg32(MAC_MASK_HIGH_REG, 0xFFFFu | MAC_FILTER_ENABLE); /* also turns on automatic acknowledgements */
+    /* station.cpp decrypts: the MAC must hand over encrypted frames without having the key (found by experiment) */
+    writeReg32(CRYPTO_CONTROL_REG, 0);
+    Wifi::listenTo(nullptr);
+}
+
+void Wifi::ownAddress(u8 address[6]) {
+    u32 low = readReg32(EFUSE_MAC_LOW_REG), high = readReg32(EFUSE_MAC_HIGH_REG); /* stored in reverse order */
+    address[0] = (u8)(high >> 8);
+    address[1] = (u8)high;
+    for (u32 i = 0; i < 4; i++) address[2 + i] = (u8)(low >> (24 - 8 * i));
+}
+
+void Wifi::listenTo(const u8* bssid) {
+    if (bssid == nullptr) {
+        clearRegBits(BSSID_MASK_HIGH_REG, MAC_FILTER_ENABLE);
+        setRegBits(RX_POLICY_REG, RX_POLICY_ALL_BEACONS);
+        return;
+    }
+    writeReg32(BSSID_LOW_REG, bssid[0] | bssid[1] << 8 | bssid[2] << 16 | (u32)bssid[3] << 24);
+    writeReg32(BSSID_HIGH_REG, bssid[4] | bssid[5] << 8);
+    writeReg32(BSSID_MASK_LOW_REG, 0xFFFFFFFFu);
+    writeReg32(BSSID_MASK_HIGH_REG, 0xFFFFu | MAC_FILTER_ENABLE);
+    clearRegBits(RX_POLICY_REG, RX_POLICY_ALL_BEACONS);
+}
+
+void Wifi::tune(u32 channel) {
+    windowedCallAsm(ENTRY->setChannel, channel);
 }
 
 /**
@@ -160,12 +223,7 @@ static void recycle(Descriptor* d) {
     }
 }
 
-/**
- * @brief Loads, calibrates and starts the radio once.
- * @return nullptr, or the reason it failed
- * @author Érick Radmann
- */
-static const char* start() {
+const char* Wifi::start() {
     if (started) return nullptr;
     const char* problem = loadModule();
     if (problem != nullptr) return problem;
@@ -173,25 +231,18 @@ static const char* start() {
     /* shortcut: blocks core 0 for 60 ms, so bytes arriving on the UART may be lost; save the calibration in flash if it matters */
     s32 error = windowedCallAsm(ENTRY->start, 0);
     if (error != 0) return "the radio did not start";
-    KernelLog::Line("wifi") << "radio calibrated in " << (ClockDriver::micros() - begin) / 1000 << " ms, receive only";
+    KernelLog::Line("wifi") << "radio calibrated in " << (ClockDriver::micros() - begin) / 1000 << " ms";
     setupReceive();
     started = true;
     return nullptr;
 }
 
-/**
- * @brief Reads one beacon or probe response.
- * @param frame 802.11 frame, without its checksum; untrusted
- * @param length frame bytes
- * @param n receives the network, except for its signal
- * @return false if the frame is of another type or malformed
- * @author Érick Radmann
- */
-static bool parseBeacon(const u8* frame, u32 length, Wifi::Network* n) {
+bool Wifi::parseBeacon(const u8* frame, u32 length, Network* n) {
     if (length < BEACON_TAGS_OFFSET || (frame[0] != FRAME_BEACON && frame[0] != FRAME_PROBE_RESPONSE)) return false;
     for (u32 i = 0; i < 6; i++) n->bssid[i] = frame[16 + i];
     n->secured = (frame[34] & 0x10) != 0; /* privacy bit */
     n->channel = 0;
+    n->rsn = nullptr;
     n->name[0] = '\0';
     for (u32 at = BEACON_TAGS_OFFSET; at + 2 <= length;) {
         u32 tag = frame[at], size = frame[at + 1];
@@ -204,6 +255,8 @@ static bool parseBeacon(const u8* frame, u32 length, Wifi::Network* n) {
             n->name[size] = '\0';
         } else if (tag == TAG_CHANNEL && size == 1) {
             n->channel = value[0];
+        } else if (tag == TAG_RSN) {
+            n->rsn = value - 2;
         }
     }
     return n->channel >= 1 && n->channel <= CHANNELS;
@@ -241,31 +294,105 @@ static Descriptor* takeFrame() {
     return d;
 }
 
+bool Wifi::receive(FrameFn handler) {
+    Descriptor* d = takeFrame();
+    if (d == nullptr) return false;
+    const u32* info = (const u32*)d->data;
+    u32 length = info[6] & 0xFFF; /* includes the 4-byte checksum */
+    if (length >= 4 && length - 4 + RX_INFO_BYTES <= d->length) {
+        s32 signal = (s32)(s8)info[0] - RSSI_OFFSET;
+        handler(d->data + RX_INFO_BYTES, length - 4, signal < -127 ? -127 : signal > -1 ? -1 : (s8)signal);
+    }
+    recycle(d);
+    return true;
+}
+
+/**
+ * @brief Sends a frame once.
+ * @param d descriptor of the frame
+ * @param length frame bytes, with room for the checksum
+ * @param wantAck true to wait for the acknowledgement
+ * @param slots random slots to wait before sending
+ * @param rate hardware code of the speed
+ * @return true if it was sent, and acknowledged when wanted
+ * @author Érick Radmann
+ */
+static bool transmitOnce(const Descriptor* d, u32 length, bool wantAck, u32 slots, u32 rate) {
+    writeReg32(TX_DONE_CLEAR_REG, TX_SLOTS_MASK);
+    writeReg32(TX_ERROR_CLEAR_REG, TX_SLOTS_MASK | TX_SLOTS_MASK << 16);
+    writeReg32(TX_ACCESS_REG, (readReg32(TX_ACCESS_REG) & ~TX_ACCESS_MASK) | TX_ACCESS_FIXED | slots << 12);
+    writeReg32(TX_FORMAT_REG, TX_FORMAT_20MHZ | rate << 12 | length);
+    writeReg32(TX_FORMAT2_REG, 0x20);
+    writeReg32(TX_DURATION_REG, wantAck ? TX_ACK_TIME_US | TX_ACK_TIME_US << 16 : 0);
+    __asm__ volatile("memw");
+    writeReg32(TX_START_REG, ((u32)d & 0xFFFFF) | TX_START_BITS | (wantAck ? TX_WAIT_ACK : 0));
+
+    bool done = false, failed = false;
+    u32 begin = ClockDriver::micros();
+    while (!done && !failed && ClockDriver::micros() - begin < TX_LIMIT_US) {
+        done = (readReg32(TX_DONE_REG) & TX_SLOTS_MASK) != 0;
+        failed = readReg32(TX_ERROR_REG) != 0;
+    }
+    bool ok = done && (readReg32(TX_RESULT_REG) & TX_RESULT_ERROR) == 0;
+    writeReg32(TX_START_REG, 0);
+    return ok;
+}
+
+bool Wifi::transmit(u8* frame, u32 length) {
+    static u32 sequence, count;
+    bool wantAck = (frame[4] & 1) == 0;
+    sequence++;
+    frame[22] = (u8)(sequence << 4);
+    frame[23] = (u8)(sequence >> 4);
+    Descriptor d = { length + 4, length + 4, 0, 1, 1, frame, nullptr };
+    bool ok = false;
+    for (u32 attempt = 0; attempt < TX_ATTEMPTS && !ok; attempt++) {
+        u32 window = 16u << (attempt < 6 ? attempt : 6);
+        ok = transmitOnce(&d, length + 4, wantAck, readReg32(RNG_DATA_REG) & (window - 1),
+                          wantAck ? TX_RATES >> attempt % TX_RATE_COUNT * 4 & 0xF : TX_RATE_FAR);
+        frame[1] |= FRAME_RETRY;
+    }
+    if (count++ % 4 == 0) windowedCallAsm(ENTRY->adjustPower, 0);
+    return ok;
+}
+
+static Wifi::Network* found;
+static u32 foundCapacity;
+static u32* foundCount;
+
+/**
+ * @brief Handles a frame heard during a scan.
+ * @param frame frame
+ * @param length frame bytes
+ * @param rssi signal
+ * @author Érick Radmann
+ */
+static void scanFrame(u8* frame, u32 length, s8 rssi) {
+    Wifi::Network n;
+    if (!Wifi::parseBeacon(frame, length, &n)) return;
+    n.rsn = nullptr; /* it points into the frame */
+    n.rssi = rssi;
+    remember(found, foundCapacity, foundCount, n);
+}
+
 const char* Wifi::scan(Network* networks, u32 capacity, u32* count) {
     *count = 0;
     const char* problem = start();
     if (problem != nullptr) return problem;
+    found = networks;
+    foundCapacity = capacity;
+    foundCount = count;
+    listenTo(nullptr);
     /* frames left from the previous scan are old; new ones cannot keep this loop busy for long */
     for (u32 i = 0; i < BUFFERS; i++) {
         Descriptor* old = takeFrame();
         if (old != nullptr) recycle(old);
     }
     for (u32 channel = 1; channel <= CHANNELS; channel++) {
-        windowedCallAsm(ENTRY->setChannel, channel);
+        tune(channel);
         for (u32 waited = 0; waited < LISTEN_MS; waited += 5) {
             Scheduler::sleepTicks(5);
-            for (Descriptor* d = takeFrame(); d != nullptr; d = takeFrame()) {
-                const u32* info = (const u32*)d->data;
-                u32 length = info[6] & 0xFFF; /* includes the 4-byte checksum */
-                Network n;
-                if (length >= 4 && length - 4 + RX_INFO_BYTES <= d->length &&
-                    parseBeacon(d->data + RX_INFO_BYTES, length - 4, &n)) {
-                    s32 signal = (s32)(s8)info[0] - RSSI_OFFSET;
-                    n.rssi = signal < -127 ? -127 : signal > -1 ? -1 : (s8)signal;
-                    remember(networks, capacity, count, n);
-                }
-                recycle(d);
-            }
+            while (receive(scanFrame)) {}
         }
     }
     for (u32 i = 1; i < *count; i++) { /* insertion sort, strongest first */

@@ -17,6 +17,9 @@
 #include "llama.h"
 #include "persist.h"
 #include "sshServer.h"
+#include "ip.h"
+#include "sha1.h"
+#include "station.h"
 
 #define BOARD_LED_PIN 2u
 #define CTRL_C 0x03
@@ -1244,7 +1247,7 @@ static bool isMapped(u32 address) {
     return (address & 3) == 0 &&
            ((address >= 0x3FF00000 && address < 0x3FF80000) ||  /* peripherals */
             (address >= 0x3FFAE000 && address < 0x40000000) ||  /* DRAM */
-            (address >= 0x40080000 && address < 0x400A0000));   /* IRAM */
+            (address >= 0x40078000 && address < 0x400A0000));   /* IRAM */
 }
 
 /**
@@ -1368,12 +1371,169 @@ static void cmdAi(u32 argc, char* argv[]) {
     outLine(" tokens/s]");
 }
 
+#define WIFI_FILE "/etc/wifi" /* network name and key, one per line */
+#define WIFI_JOIN_MS 40000u
+
+static bool overNetwork = false; /* the current session arrived through the Wi-Fi */
+
 /**
- * @brief wifi command: lists the networks in range.
+ * @brief Writes an IPv4 address.
+ * @param address address, most significant byte first in the number
  * @author Érick Radmann
  */
-static void cmdWifi(u32, char* argv[]) {
-    if (!strEqual(argv[1], "scan")) return fail("wifi", "unknown action (scan)");
+static void outAddress(u32 address) {
+    for (u32 i = 0; i < 4; i++) {
+        outU32(address >> (24 - 8 * i) & 0xFF);
+        if (i < 3) outChar('.');
+    }
+}
+
+/**
+ * @brief Reads a line without showing it.
+ * @param text receives the line
+ * @param capacity size of text
+ * @return false after Ctrl+C, Ctrl+D or a closed session
+ * @author Érick Radmann
+ */
+static bool readSecret(char* text, u32 capacity) {
+    u32 length = 0;
+    bool first = true;
+    while (terminal.isOpen()) {
+        char c;
+        if (!terminal.get(&c)) {
+            Scheduler::yield();
+            continue;
+        }
+        if (c == CTRL_C || c == CTRL_D) break;
+        if (c == '\r' || (c == '\n' && !first)) { /* a first '\n' still belongs to the command line */
+            text[length] = '\0';
+            outChar('\n');
+            return true;
+        }
+        first = false;
+        if (c == 0x7F || c == 0x08) length -= length > 0;
+        else if ((u8)c >= ' ' && length < capacity - 1) text[length++] = c;
+    }
+    outLine("^C");
+    return false;
+}
+
+/**
+ * @brief Joins the network stored in WIFI_FILE, if any.
+ * @author Érick Radmann
+ */
+static void joinSaved() {
+    VfsNode* file = Vfs::resolvePath(Vfs::getRoot(), WIFI_FILE);
+    if (file == nullptr || file->type != VfsNodeType::File) return;
+    char name[33];
+    u8 key[32];
+    u32 at = 0, digits = 0;
+    while (at < file->dataSize && at < 32 && file->dataBuffer[at] != '\n') {
+        name[at] = (char)file->dataBuffer[at];
+        at++;
+    }
+    name[at++] = '\0';
+    for (; at < file->dataSize && digits < 64; at++, digits++) {
+        u8 c = file->dataBuffer[at];
+        u8 value = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : 255;
+        if (value == 255) break;
+        key[digits / 2] = (u8)(key[digits / 2] << 4 | value);
+    }
+    const char* problem = digits != 0 && digits != 64 ? "invalid " WIFI_FILE : Station::join(name, digits == 64 ? key : nullptr, true);
+    if (problem != nullptr) KernelLog::Line("wifi", KernelLog::Level::Warning) << problem;
+}
+
+/**
+ * @brief Asks for the password, joins a network and stores it for the next boots.
+ * @param name network name
+ * @author Érick Radmann
+ */
+static void joinNetwork(const char* name) {
+    char password[64];
+    out("Password (empty for an open network): ");
+    if (!readSecret(password, sizeof(password))) return;
+    u32 length = strLength(password);
+    if (length != 0 && length < 8) return fail("wifi", "the password must have 8 to 63 characters");
+    if (strLength(name) > 32) return fail("wifi", "the network name must have up to 32 characters");
+    u8 key[32];
+    if (length != 0) wpaPasswordKey(password, length, name, strLength(name), key);
+    const char* problem = Station::join(name, length != 0 ? key : nullptr, false);
+    if (problem != nullptr) return fail("wifi", problem);
+
+    u32 start = Scheduler::currentTick();
+    while (Ip::address() == 0) {
+        char c;
+        bool cancelled = terminal.get(&c) && c == CTRL_C;
+        if (cancelled) outLine("^C");
+        if (Station::state() == Station::State::Failed) fail("wifi", Station::problem());
+        else if (Scheduler::currentTick() - start > WIFI_JOIN_MS) fail("wifi", "the network gave no address");
+        else if (!cancelled) {
+            Scheduler::yield();
+            continue;
+        }
+        Station::leave();
+        return joinSaved(); /* back to the previous network */
+    }
+    out("Connected. Address: ");
+    outAddress(Ip::address());
+    outChar('\n');
+
+    static const char digits[] = "0123456789abcdef";
+    char text[33 + 65];
+    u32 at = 0;
+    while (name[at] != '\0') {
+        text[at] = name[at];
+        at++;
+    }
+    text[at++] = '\n';
+    /* the key opens this network, but does not reveal the password */
+    for (u32 i = 0; i < 32 && length != 0; i++) {
+        text[at++] = digits[key[i] >> 4];
+        text[at++] = digits[key[i] & 15];
+    }
+    text[at++] = '\n';
+    if (writePath("wifi", WIFI_FILE, (const u8*)text, at, false) && saveFiles("wifi")) outLine("Saved: this network will be joined at every boot.");
+}
+
+/**
+ * @brief wifi command: lists networks, joins and leaves them.
+ * @param argc number of arguments, counting the command name
+ * @param argv command arguments
+ * @author Érick Radmann
+ */
+static void cmdWifi(u32 argc, char* argv[]) {
+    if (strEqual(argv[1], "status")) {
+        static const char* const names[] = { "off", "joining", "connected", "waiting to try again", "failed" };
+        out(names[(u32)Station::state()]);
+        if (Station::state() != Station::State::Off) {
+            out(": ");
+            out(Station::networkName());
+        }
+        outChar('\n');
+        if (Station::state() == Station::State::Joined) {
+            out("signal  -");
+            outU32((u32)-Station::signal());
+            out(" dBm\naddress ");
+            outAddress(Ip::address());
+            outChar('\n');
+        } else if (Station::problem() != nullptr) {
+            outLine(Station::problem());
+        }
+        return;
+    }
+    bool isJoin = strEqual(argv[1], "join") && argc == 3;
+    if (isJoin || strEqual(argv[1], "leave")) {
+        if (overNetwork) return fail("wifi", "this session depends on the current network; use the serial console");
+        if (isJoin) return joinNetwork(argv[2]);
+        Station::leave();
+        VfsNode* file = Vfs::resolvePath(Vfs::getRoot(), WIFI_FILE);
+        if (file != nullptr && Vfs::removeNode(file)) saveFiles("wifi");
+        return;
+    }
+    if (!strEqual(argv[1], "scan")) return fail("wifi", "usage: wifi scan | join NAME | leave | status");
+    if (Station::state() != Station::State::Off && Station::state() != Station::State::Failed) {
+        return fail("wifi", "the radio is in use; run wifi leave first");
+    }
     static Wifi::Network networks[24];
     u32 count = 0;
     const char* problem = Wifi::scan(networks, sizeof(networks) / sizeof(networks[0]), &count);
@@ -1474,7 +1634,7 @@ const Command commands[] = {
     { "gpio",     cmdGpio,     0, "gpio [pin] [in|up|down|0|1|toggle]", "read or control pins" },
     { "blink",    cmdBlink,    0, "blink [pin] [ms]",            "blink a pin in the background" },
     { "ai",       cmdAi,       0, "ai [-n N] [-t %] [-s N] [text]", "continue a text with the local language model" },
-    { "wifi",     cmdWifi,     1, "wifi scan",                    "list the Wi-Fi networks in range" },
+    { "wifi",     cmdWifi,     1, "wifi <scan|join NAME|leave|status>", "list, join or leave Wi-Fi networks" },
     { "peek",     cmdPeek,     1, "peek <address> [words]",   "read registers or memory" },
     { "poke",     cmdPoke,     2, "poke <address> <value>",      "write to a register or memory" },
     { "random",   cmdRandom,   0, "random",                       "hardware random number" },
@@ -1717,6 +1877,40 @@ static void serveSsh() {
     if (problem != nullptr) fail("sshd", problem);
 }
 
+static bool consoleWanted; /* Ctrl+C typed on the console during a network session */
+
+/**
+ * @brief Tells whether a network session may go on.
+ * @return false after the client left or the console was asked for
+ * @author Érick Radmann
+ */
+static bool networkIsOpen() {
+    char c;
+    while (UartDriver::tryGetChar(&c)) consoleWanted = consoleWanted || c == CTRL_C;
+    return !consoleWanted && Ip::isOpen();
+}
+
+/**
+ * @brief Serves the SSH client that connected through the Wi-Fi.
+ *
+ * shortcut: the console waits until the client leaves, because all shell state is
+ * shared; give each session its own state to serve both at the same time
+ * @author Érick Radmann
+ */
+static void serveNetwork() {
+    static const SshServer::Transport network = { Ip::read, Ip::write, networkIsOpen };
+    out("\nSSH connection from ");
+    outAddress(Ip::peer());
+    outLine(" (Ctrl+C here ends it)");
+    consoleWanted = false;
+    overNetwork = true;
+    const char* problem = SshServer::serve(sshSession, &network);
+    overNetwork = false;
+    Ip::close();
+    if (problem != nullptr) fail("ssh", problem);
+    outLine("SSH connection ended");
+}
+
 /**
  * @brief Reads and runs lines until the session ends (the console never ends).
  * @author Érick Radmann
@@ -1735,6 +1929,12 @@ static void interact() {
     while (terminal.isOpen() && !exitRequested) {
         char c;
         if (!terminal.get(&c)) {
+            if (terminal.get == UartDriver::tryGetChar && Ip::accept()) {
+                serveNetwork();
+                length = 0; /* the session used the same line buffer */
+                historyPosition = historyCount;
+                printPrompt();
+            }
             Scheduler::yield();
             continue;
         }
@@ -1790,6 +1990,7 @@ static void interact() {
 }
 
 void Shell::runLoop(void*) {
+    joinSaved();
     interact();
 }
 

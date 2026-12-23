@@ -10,16 +10,25 @@
 
 static u8 key[32];
 
+void Random::noise(u8 out[32]) {
+    crypto_blake2b_ctx ctx;
+    crypto_blake2b_init(&ctx, 32);
+    for (u32 i = 0; i < 256; i++) {
+        u32 sample[2] = { readReg32(RNG_DATA_REG), 0 };
+        __asm__ volatile("rsr.ccount %0" : "=r"(sample[1]));
+        crypto_blake2b_update(&ctx, (const u8*)sample, sizeof(sample));
+    }
+    crypto_blake2b_final(&ctx, out);
+}
+
 void Random::init(const u8* seed, u32 length, u8 nextSeed[32]) {
+    u8 fresh[32];
+    noise(fresh);
     crypto_blake2b_ctx ctx;
     crypto_blake2b_init(&ctx, sizeof(key));
     crypto_blake2b_update(&ctx, key, sizeof(key)); /* previous state, if any */
     crypto_blake2b_update(&ctx, seed, length);
-    for (u32 i = 0; i < 256; i++) {
-        u32 noise[2] = { readReg32(RNG_DATA_REG), 0 };
-        __asm__ volatile("rsr.ccount %0" : "=r"(noise[1]));
-        crypto_blake2b_update(&ctx, (const u8*)noise, sizeof(noise));
-    }
+    crypto_blake2b_update(&ctx, fresh, sizeof(fresh));
     crypto_blake2b_final(&ctx, key);
     fill(nextSeed, 32);
 }

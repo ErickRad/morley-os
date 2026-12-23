@@ -29,6 +29,15 @@ public:
     static void init(const u8* seed, u32 length, u8 nextSeed[32]);
 
     /**
+     * @brief Collects chip noise directly, without the generator.
+     *
+     * unpredictable only while the radio is on
+     * @param out receives 32 bytes
+     * @author Érick Radmann
+     */
+    static void noise(u8 out[32]);
+
+    /**
      * @brief Generates random bytes.
      * @param out destination
      * @param length number of bytes

@@ -137,6 +137,19 @@ static Reader message;               /* received message, after the type byte */
 static u8 tx[4 + 1 + MAX_DATA + 512 + MAC_SIZE];
 static u32 txLength;
 
+/**
+ * @brief Sends bytes through the UART, even when muted.
+ * @param data bytes
+ * @param length number of bytes
+ * @author Érick Radmann
+ */
+static void putSerial(const u8* data, u32 length) {
+    for (u32 i = 0; i < length; i++) UartDriver::putRaw(data[i]);
+}
+
+static const SshServer::Transport serial = { UartDriver::tryGetChar, putSerial, [] { return true; } };
+static SshServer::Transport transport;
+
 static bool connected;
 static bool firstKexDone;
 static u8 sessionId[32];
@@ -311,7 +324,7 @@ static void send() {
         txLength += MAC_SIZE;
     }
     out.sequence++;
-    for (u32 i = 0; i < txLength; i++) UartDriver::putRaw(tx[i]);
+    transport.put(tx, txLength);
 }
 
 /**
@@ -338,8 +351,10 @@ static void disconnect(u32 reason, const char* text) {
  */
 static bool fillTo(u32 wanted) {
     char c;
-    while (rxHave < wanted && UartDriver::tryGetChar(&c)) rx[rxHave++] = (u8)c;
-    return rxHave >= wanted;
+    while (rxHave < wanted && transport.get(&c)) rx[rxHave++] = (u8)c;
+    if (rxHave >= wanted) return true;
+    if (!transport.isOpen()) connected = false;
+    return false;
 }
 
 /**
@@ -930,7 +945,8 @@ static bool readClientVersion() {
     u32 length = 0;
     while (Scheduler::currentTick() - start < KEX_TIMEOUT_MS) {
         char c;
-        if (!UartDriver::tryGetChar(&c)) {
+        if (!transport.get(&c)) {
+            if (!transport.isOpen()) return false;
             Scheduler::yield();
             continue;
         }
@@ -965,10 +981,14 @@ static const char* prepareKeys() {
         return "no authorized key: run tools/morley-ssh.py --setup on the PC";
     }
 
-    u8 next[32];
-    Random::init(seed->dataBuffer, seed->dataSize, next);
-    bool ok = Vfs::writeFile(seed, next, sizeof(next), false) == (s32)sizeof(next);
-    crypto_wipe(next, sizeof(next));
+    static bool seeded; /* once per boot is enough: strangers connecting must not wear out the flash */
+    bool ok = true, save = !seeded;
+    if (!seeded) {
+        u8 next[32];
+        Random::init(seed->dataBuffer, seed->dataSize, next);
+        ok = Vfs::writeFile(seed, next, sizeof(next), false) == (s32)sizeof(next);
+        crypto_wipe(next, sizeof(next));
+    }
 
     VfsNode* hostKey = Vfs::resolvePath(root, "/etc/ssh/host_key");
     if (hostKey == nullptr) {
@@ -977,11 +997,13 @@ static const char* prepareKeys() {
         hostKey = Vfs::createFile(directory, "host_key");
         ok = ok && Vfs::writeFile(hostKey, secret, sizeof(secret), false) == (s32)sizeof(secret);
         crypto_wipe(secret, sizeof(secret));
+        save = true;
     }
     if (!ok || hostKey->type != VfsNodeType::File || hostKey->dataSize != 32) return "invalid /etc/ssh/host_key";
     /* the new seed must be in flash before use: reusing the old one
        after a reset could repeat keys */
-    if (Persist::save() != Persist::Result::Ok) return "could not save the seed to flash";
+    if (save && Persist::save() != Persist::Result::Ok) return "could not save the seed to flash";
+    seeded = true;
 
     u8 secret[32];
     copyBytes(secret, hostKey->dataBuffer, 32);
@@ -990,12 +1012,12 @@ static const char* prepareKeys() {
 }
 
 /**
- * @brief Sends text straight to the UART, even when muted.
+ * @brief Sends text straight to the client.
  * @param s zero-terminated text
  * @author Érick Radmann
  */
 static void putRawText(const char* s) {
-    while (*s != '\0') UartDriver::putRaw((u8)*s++);
+    transport.put((const u8*)s, textLength(s));
 }
 
 /**
@@ -1012,7 +1034,7 @@ static void discardInput(u32 quietMs) {
     }
 }
 
-const char* SshServer::serve(SessionFn session) {
+const char* SshServer::serve(SessionFn session, const Transport* network) {
     const char* problem = prepareKeys();
     if (problem != nullptr) return problem;
 
@@ -1025,8 +1047,11 @@ const char* SshServer::serve(SessionFn session) {
     keepaliveSent = false;
     lastReceived = Scheduler::currentTick();
 
-    UartDriver::setMuted(true);
-    putRawText(READY_MARKER);
+    transport = network != nullptr ? *network : serial;
+    if (network == nullptr) {
+        UartDriver::setMuted(true);
+        putRawText(READY_MARKER);
+    }
     connected = readClientVersion();
     if (connected) {
         putRawText(SERVER_VERSION "\r\n");
@@ -1067,6 +1092,7 @@ const char* SshServer::serve(SessionFn session) {
     crypto_wipe(&in, sizeof(in));
     crypto_wipe(&out, sizeof(out));
     crypto_wipe(hostSecret, sizeof(hostSecret));
+    if (network != nullptr) return nullptr;
 
     /* SECURITY: the UART becomes a console without a password again. The bridge on the PC
        cuts the client off when it sees END_MARKER; anything it had already sent is discarded. */

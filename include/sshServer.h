@@ -9,7 +9,7 @@
 #include "kernelTypes.h"
 
 /**
- * @brief SSH-2 server for one session at a time, over the UART.
+ * @brief SSH-2 server for one session at a time, over the UART or the network.
  * | Accepts only curve25519-sha256, ssh-ed25519, chacha20-poly1305 and public
  * key login as root. Requires "strict kex" (protection against Terrapin).
  * Written for Morley, without an external audit; the primitives are Monocypher's.
@@ -27,12 +27,23 @@ public:
     typedef u32 (*SessionFn)(const char* command, bool hasTerminal);
 
     /**
-     * @brief Serves one connection and gives the UART back to the console.
+     * @brief Way to reach the client.
+     * @author Érick Radmann
+     */
+    struct Transport {
+        bool (*get)(char* c);
+        void (*put)(const u8* data, u32 length);
+        bool (*isOpen)();
+    };
+
+    /**
+     * @brief Serves one connection.
      * @param session function that runs the session
+     * @param network connection to use, or nullptr to borrow the UART from the console
      * @return nullptr, or the reason it did not start
      * @author Érick Radmann
      */
-    static const char* serve(SessionFn session);
+    static const char* serve(SessionFn session, const Transport* network = nullptr);
 
     /**
      * @brief Reads one session byte without waiting; sends pending output first.

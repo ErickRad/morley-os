@@ -30,6 +30,7 @@ void ic_enable_rx(void);
 void chip_v7_set_chan_nomac(uint8_t channel, uint8_t secondary);
 void disable_wifi_agc(void);
 void enable_wifi_agc(void);
+void tx_pwctrl_background(int unknown0, int unknown1);
 void ets_delay_us(uint32_t microseconds);
 extern uint32_t g_ticks_per_us_pro;
 
@@ -79,6 +80,17 @@ static int radioSetChannel(int channel) {
     return 0;
 }
 
+/**
+ * @brief Corrects the transmit power, which drifts with temperature.
+ * @return always 0
+ * @author Érick Radmann
+ */
+static int radioAdjustPower(int unused) {
+    (void)unused;
+    tx_pwctrl_background(1, 0);
+    return 0;
+}
+
 static uint32_t receiveMemory[2016]; /* 5 buffers of 1600 bytes and their descriptors */
 
 /** What the kernel may use; the layout must match RadioEntry in net/wifi.cpp. */
@@ -87,7 +99,8 @@ __attribute__((section(".entry"), used)) const struct {
     int (*setChannel)(int channel);
     void* receiveMemory;
     uint32_t receiveBytes;
-} radioEntry = { radioStart, radioSetChannel, receiveMemory, sizeof(receiveMemory) };
+    int (*adjustPower)(int unused);
+} radioEntry = { radioStart, radioSetChannel, receiveMemory, sizeof(receiveMemory), radioAdjustPower };
 
 /* Services the libraries expect from the operating system */
 

@@ -28,7 +28,7 @@ def main(elf_path, objcopy, output_path):
         assert len(parts[-1]) % 4 == 0
     body = struct.pack("<2I", len(parts[0]), len(parts[1])) + parts[0] + parts[1]
     with open(output_path, "wb") as f:
-        f.write(b"MRF1" + struct.pack("<I", zlib.crc32(body)) + body)
+        f.write(b"MRF2" + struct.pack("<I", zlib.crc32(body)) + body)
     print(f"{output_path}: code {len(parts[0])}, data {len(parts[1])} bytes")
 
 

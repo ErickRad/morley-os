@@ -23,7 +23,7 @@ using Log = KernelLog::Line;
 extern "C" {
     extern u8 _heapStart;
     extern u8 _heapEnd;
-    extern u8 _iramStart, _iramEnd, _rodataStart, _bssEnd;
+    extern u8 _iramStart, _iramEnd, _iram2Start, _iram2End, _rodataStart, _bssEnd;
 }
 
 static volatile bool appCpuReady = false;
@@ -86,7 +86,7 @@ extern "C" void kernelBootCore0() {
     u32 heapSize = (u32)(&_heapEnd - &_heapStart);
     kernelHeapInit(&_heapStart, heapSize);
     Log("memory") << "kernel " << (u32)(&_bssEnd - &_rodataStart) / 1024 << " KB data, "
-                  << (u32)(&_iramEnd - &_iramStart) / 1024 << " KB code, heap " << heapSize / 1024 << " KB";
+                  << (u32)(&_iramEnd - &_iramStart + (&_iram2End - &_iram2Start)) / 1024 << " KB code, heap " << heapSize / 1024 << " KB";
 
     Scheduler::init();
     Log("sched") << "preemptive, " << MAX_THREADS << " slots, " << SCHEDULER_DEFAULT_TIMESLICE_TICKS << " ms time slice";

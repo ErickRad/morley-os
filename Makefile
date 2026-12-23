@@ -56,9 +56,15 @@ SRCS_C_CXX := \
     crypto/sha256.cpp \
     crypto/random.cpp \
     crypto/crc32.cpp \
+    crypto/sha1.cpp \
+    crypto/aes.cpp \
+    crypto/tkip.cpp \
     ai/llama.cpp \
     net/sshServer.cpp \
     net/wifi.cpp \
+    net/wpa.cpp \
+    net/station.cpp \
+    net/ip.cpp \
     fs/vfs.cpp \
     shell/shell.cpp
 
@@ -78,7 +84,7 @@ OBJS += $(patsubst %.S,$(BUILD_DIR)/%.o,$(SRCS_ASM))
 ESPTOOL := esptool
 PORT ?= /dev/ttyUSB0
 
-.PHONY: all clean checktoolchain flash flash-erase flash-model radio flash-radio run-ram monitor
+.PHONY: all clean test checktoolchain flash flash-erase flash-model radio flash-radio run-ram monitor
 
 all: checktoolchain $(TARGET).elf $(TARGET).bin $(TARGET)_esp.bin
 	$(SIZE) $(TARGET).elf
@@ -111,8 +117,8 @@ checktoolchain:
 			;; \
 	esac
 
-# the inference loops are worth the extra code size
-$(BUILD_DIR)/ai/%.o: CXXFLAGS += -O2
+# the inference loops and the encryption of every packet are worth the extra code size
+$(BUILD_DIR)/ai/%.o $(BUILD_DIR)/crypto/aes.o: CXXFLAGS += -O2
 
 $(BUILD_DIR)/%.o: %.cpp
 	@mkdir -p $(dir $@)
@@ -143,6 +149,10 @@ $(TARGET)_esp.bin: $(TARGET).elf
 		--max-rev-full 399 \
 		-o $@ \
 		$<
+
+# network code on the PC, against a software access point
+test:
+	test/net/netTests.py
 
 flash-erase:
 	$(ESPTOOL) --chip esp32 --port $(PORT) erase-flash
