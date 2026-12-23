@@ -65,7 +65,10 @@ SRCS_C_CXX := \
     crypto/tkip.cpp \
     ai/llama.cpp \
     net/sshServer.cpp \
+    net/radioModule.cpp \
     net/wifi.cpp \
+    net/bluetoothController.cpp \
+    net/bluetooth.cpp \
     net/wpa.cpp \
     net/station.cpp \
     net/ip.cpp \
@@ -75,7 +78,8 @@ SRCS_C_CXX := \
     shell/textCommands.cpp \
     shell/systemCommands.cpp \
     shell/hardwareCommands.cpp \
-    shell/networkCommands.cpp
+    shell/networkCommands.cpp \
+    shell/selfTest.cpp
 
 SRCS_C := \
     third_party/monocypher/monocypher.c \
@@ -93,7 +97,7 @@ OBJS += $(patsubst %.S,$(BUILD_DIR)/%.o,$(SRCS_ASM))
 ESPTOOL := esptool
 PORT ?= /dev/ttyUSB0
 
-.PHONY: all clean test test-board checktoolchain flash flash-erase flash-model radio flash-radio run-ram monitor
+.PHONY: all clean test test-board checktoolchain flash flash-erase flash-model radio flash-radio bluetooth flash-bluetooth run-ram monitor
 
 all: checktoolchain $(TARGET).elf $(TARGET).bin $(TARGET)_esp.bin
 	$(SIZE) $(TARGET).elf
@@ -166,12 +170,13 @@ $(TARGET)_esp.bin: $(OUT_DIR)/kernelRam.elf
 		-o $@ \
 		$<
 
-# on the PC: LED patterns, I2C against a simulated device, heap, and network code against a software access point
+# on the PC: LED patterns, I2C against a simulated device, heap, Bluetooth protocols, and network code against a software access point
 test:
 	@mkdir -p $(OUT_DIR)
 	g++ -std=c++17 -w -fpermissive -Iinclude test/ledTest.cpp -o $(OUT_DIR)/ledTest && $(OUT_DIR)/ledTest
 	g++ -std=c++17 -w -fpermissive -Iinclude test/i2cTest.cpp -o $(OUT_DIR)/i2cTest && $(OUT_DIR)/i2cTest
 	g++ -std=c++17 -w -fpermissive -Iinclude -include test/net/host.h test/heapTest.cpp kernel/kernelHeap.cpp -o $(OUT_DIR)/heapTest && $(OUT_DIR)/heapTest
+	g++ -std=c++17 -w -fpermissive -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -Iinclude -include vector -include test/net/host.h test/bluetoothTest.cpp -o $(OUT_DIR)/bluetoothTest && $(OUT_DIR)/bluetoothTest
 	test/net/netTests.py
 
 # on the board, through the serial port; creates and removes files only in /tmp
@@ -207,9 +212,28 @@ $(RADIO).mrf: radio/radioModule.c radio/phyInitData.h radio/radio.ld tools/make-
 		-Wl,$(RADIO_LIBS)/ld/esp32.rom.ld -Wl,$(RADIO_LIBS)/ld/esp32.rom.libc-funcs.ld -o $(RADIO).elf
 	tools/make-radio.py $(RADIO).elf $(OBJCOPY) $@
 
-# address must match net/wifi.cpp
+# address must match net/radioModule.cpp
 flash-radio: $(RADIO).mrf
 	$(ESPTOOL) --chip esp32 --port $(PORT) write-flash 0x2A0000 $<
+
+# Bluetooth module: Espressif's controller library, loaded in the place of the radio module; a part runs from flash
+BLUETOOTH := $(OUT_DIR)/bluetooth
+
+bluetooth: $(BLUETOOTH).mrf
+
+$(BLUETOOTH).mrf: radio/bluetoothModule.c radio/phyInitData.h radio/bluetooth.ld tools/make-radio.py
+	@mkdir -p $(OUT_DIR)
+	$(CC) -mabi=windowed -mlongcalls -mtext-section-literals -ffreestanding -std=gnu11 -Wall -Wextra -Os \
+		-ffunction-sections -fdata-sections -nostdlib -Wl,--gc-sections -Wl,-e,bluetoothEntry \
+		-Wl,-T,radio/bluetooth.ld -Wl,-Map,$(BLUETOOTH).map radio/bluetoothModule.c -L$(RADIO_LIBS)/lib \
+		-Wl,--start-group -lbtdm_app -lphy -lrtc -lgcc -Wl,--end-group \
+		-Wl,$(RADIO_LIBS)/ld/esp32.rom.ld -Wl,$(RADIO_LIBS)/ld/esp32.rom.libc-funcs.ld \
+		-Wl,$(RADIO_LIBS)/ld/esp32.rom.newlib-nano.ld -Wl,$(RADIO_LIBS)/ld/esp32.rom.libgcc.ld -o $(BLUETOOTH).elf
+	tools/make-radio.py $(BLUETOOTH).elf $(OBJCOPY) $@
+
+# address must match net/radioModule.cpp
+flash-bluetooth: $(BLUETOOTH).mrf
+	$(ESPTOOL) --chip esp32 --port $(PORT) write-flash 0x2C0000 $<
 
 # runs the kernel from RAM without writing the flash; the programs in flash must be of the same build
 run-ram: $(TARGET)_esp.bin

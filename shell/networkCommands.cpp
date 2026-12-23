@@ -7,6 +7,7 @@
 #include "commands.h"
 #include "dns.h"
 #include "hwRegs.h"
+#include "bluetooth.h"
 #include "ip.h"
 #include "kernelHeap.h"
 #include "shellCore.h"
@@ -341,23 +342,25 @@ void cmdNetstat(u32, char*[]) {
     Ip::Status s = Ip::status();
     if (s.address == 0) return;
     outLine("LISTEN     22          (ssh)");
-    if (!s.isConnected) return;
-    out("CONNECTED  ");
-    outU32(s.ownPort);
-    out(s.ownPort < 100 ? "          " : "       ");
-    outAddress(Ip::peer());
-    outField(":", s.peerPort, "");
+    Ip::Peer peer;
+    for (u32 i = 0; Ip::connection(i, &peer); i++) {
+        if (!peer.isOpen) continue;
+        out("CONNECTED  ");
+        outU32(peer.ownPort);
+        out(peer.ownPort < 100 ? "          " : "       ");
+        outAddress(peer.address);
+        outField(":", peer.port, "");
+    }
 }
 
 /* ----------------------------------------------------------- connections */
 
 #define SILENCE_MS 15000u
 
+static Connection* link; /* of the running command */
+
 /**
- * @brief Connects to a machine.
- *
- * shortcut: the kernel has one TCP connection, so this fails inside an SSH session over Wi-Fi; give ip.cpp a
- * table of connections to allow more
+ * @brief Connects to a machine, leaving the connection in link.
  * @param cmd command name, used in the error message
  * @param host name or address
  * @param port port
@@ -366,23 +369,20 @@ void cmdNetstat(u32, char*[]) {
  */
 static bool connectTo(const char* cmd, const char* host, u32 port) {
     u32 address;
-    if (overNetwork) {
-        fail(cmd, "this SSH session uses the only connection; use the serial console");
-        return false;
-    }
     if (!findHost(cmd, host, &address)) return false;
     u32 start = Scheduler::currentTick();
-    while (!Ip::dial(address, port)) { /* the previous one may still be saying goodbye */
+    while ((link = Ip::dial(address, port)) == nullptr) { /* the previous ones may still be saying goodbye */
         if (!pauseFor(10) || Scheduler::currentTick() - start > SILENCE_MS) {
-            fail(cmd, "another connection is in use");
+            fail(cmd, "no free connection, or out of memory");
             return false;
         }
     }
     bool proceed = true;
-    while (proceed && Ip::dialState() == Ip::Dial::Waiting && Scheduler::currentTick() - start < 2 * SILENCE_MS) proceed = pauseFor(5);
-    if (Ip::dialState() == Ip::Dial::Open) return true;
-    Ip::close();
-    fail(cmd, !proceed ? "cancelled" : Ip::dialState() == Ip::Dial::Refused ? "connection refused" : "the host did not answer");
+    while (proceed && Ip::dialState(link) == Ip::Dial::Waiting && Scheduler::currentTick() - start < 2 * SILENCE_MS) proceed = pauseFor(5);
+    if (Ip::dialState(link) == Ip::Dial::Open) return true;
+    Ip::Dial result = Ip::dialState(link);
+    Ip::close(link);
+    fail(cmd, !proceed ? "cancelled" : result == Ip::Dial::Refused ? "connection refused" : "the host did not answer");
     return false;
 }
 
@@ -395,8 +395,8 @@ static bool connectTo(const char* cmd, const char* host, u32 port) {
  */
 static bool readByte(char* c, const char** problem) {
     u32 start = Scheduler::currentTick();
-    while (!Ip::read(c)) {
-        if (!Ip::isOpen()) return false;
+    while (!Ip::read(link, c)) {
+        if (!Ip::isOpen(link)) return false;
         if (interrupted()) *problem = "cancelled";
         else if (Scheduler::currentTick() - start > SILENCE_MS) *problem = "the server stopped answering";
         if (*problem != nullptr) return false;
@@ -404,13 +404,6 @@ static bool readByte(char* c, const char** problem) {
     }
     return true;
 }
-
-/**
- * @brief Sends a text through the connection.
- * @param text zero-terminated text
- * @author Érick Radmann
- */
-static void send(const char* text) { Ip::write((const u8*)text, strLength(text)); }
 
 /**
  * @brief Finds the value of a line of the HTTP header.
@@ -458,17 +451,18 @@ static bool download(const char* cmd, const char* url) {
         return false;
     }
     if (!connectTo(cmd, host, port)) return false;
-    send("GET ");
-    send(*url == '/' ? url : "/");
-    send(" HTTP/1.0\r\nHost: "); /* with 1.0 the server closes the connection at the end, and does not split the page */
-    send(host);
-    if (port != 80) {
-        send(":");
-        send(number);
+    static char header[2048]; /* first the request, which must leave in one piece, and then the answer */
+    /* with 1.0 the server closes the connection at the end, and does not split the page */
+    const char* const parts[] = {
+        "GET ", *url == '/' ? url : "/",
+        " HTTP/1.0\r\nHost: ", host, port != 80 ? ":" : "", port != 80 ? number : "",
+        "\r\nAccept: */*\r\nConnection: close\r\n\r\n" };
+    u32 size = 0;
+    for (const char* part : parts) {
+        for (; *part != '\0' && size < sizeof(header); part++) header[size++] = *part;
     }
-    send("\r\nAccept: */*\r\nConnection: close\r\n\r\n");
+    Ip::write(link, (const u8*)header, size);
 
-    static char header[2048];
     const char* problem = nullptr;
     char c = '\0';
     u32 length = 0, lineBreaks = 0;
@@ -497,7 +491,7 @@ static bool download(const char* cmd, const char* url) {
             const char* target = i == 0 || header[i - 1] == '\0' ? headerValue(header + i, "location:") : nullptr;
             if (target != nullptr) fail("the page moved to", target);
         }
-        Ip::close();
+        Ip::close(link);
         return false;
     }
     while (problem == nullptr && (!hasLength || received < expected) && readByte(&c, &problem)) {
@@ -507,7 +501,7 @@ static bool download(const char* cmd, const char* url) {
         if (capture != nullptr && capture->outOfMemory) problem = "out of memory: the page does not fit in RAM";
     }
     if (capture == nullptr && received > 0 && c != '\n') outChar('\n'); /* the prompt needs its own line */
-    Ip::close();
+    Ip::close(link);
     if (problem == nullptr && hasLength && received < expected) problem = "the connection ended before the end of the page";
     if (problem != nullptr) fail(cmd, problem);
     return problem == nullptr;
@@ -557,14 +551,14 @@ void cmdNc(u32, char* argv[]) {
     u32 port;
     if (!parseU32(argv[2], &port) || port == 0 || port > 65535) return fail("nc", "invalid port");
     if (!connectTo("nc", argv[1], port)) return;
-    if (hasPipe) Ip::write(pipeData, pipeLength);
+    if (hasPipe) Ip::write(link, pipeData, pipeLength);
     else fail("connected", "Ctrl+C leaves");
     commandFailed = false;
     u32 heard = Scheduler::currentTick();
-    while (Ip::isOpen() && terminal.isOpen()) {
+    while (Ip::isOpen(link) && terminal.isOpen()) {
         char c;
         bool isIdle = true;
-        while (Ip::read(&c)) {
+        while (Ip::read(link, &c)) {
             outChar(c);
             isIdle = false;
         }
@@ -574,7 +568,7 @@ void cmdNc(u32, char* argv[]) {
             if (c == CTRL_C || c == CTRL_D) break;
             if (!hasPipe) {
                 if (c == '\r') c = '\n';
-                Ip::write((const u8*)&c, 1);
+                Ip::write(link, (const u8*)&c, 1);
                 if (capture == nullptr) outChar(c);
             }
         }
@@ -584,5 +578,95 @@ void cmdNc(u32, char* argv[]) {
             Scheduler::sleepTicks(1);
         }
     }
-    Ip::close();
+    Ip::close(link);
+}
+
+/* ------------------------------------------------------------- bluetooth */
+
+#define BLUETOOTH_SCAN_MS 10000u
+
+/**
+ * @brief Writes a Bluetooth address.
+ * @param address 6 bytes
+ * @author Érick Radmann
+ */
+static void outBluetoothAddress(const u8 address[6]) {
+    for (u32 i = 0; i < 6; i++) {
+        if (i > 0) outChar(':');
+        outHex(address[i], 2);
+    }
+}
+
+/**
+ * @brief Shows the state of the Bluetooth.
+ * @author Érick Radmann
+ */
+static void bluetoothStatus() {
+    Bluetooth::Status s = Bluetooth::status();
+    if (!s.on) return outLine("off");
+    outLine(s.open ? "in use by an SSH session" : s.connected ? "connected" : "on, waiting for a connection");
+    out("address  ");
+    outBluetoothAddress(s.address);
+    outChar('\n');
+    if (!s.connected) return;
+    out("peer     ");
+    outBluetoothAddress(s.peer);
+    out("\nexchange every ");
+    outU32(s.intervalUs / 1000);
+    out(" ms, up to ");
+    outU32(s.packetMax);
+    out(" bytes in a packet\ntraffic  ");
+    outU32(s.sent);
+    out(" bytes sent, ");
+    outU32(s.received);
+    outLine(" received");
+}
+
+/**
+ * @brief bluetooth command: turns it on or off, shows its state and lists the devices around.
+ * @param argc number of arguments, counting the command name
+ * @param argv command arguments
+ * @author Érick Radmann
+ */
+void cmdBluetooth(u32 argc, char* argv[]) {
+    if (argc == 2 && strEqual(argv[1], "status")) return bluetoothStatus();
+    if (!requireRoot("bluetooth")) return;
+    const char* problem = nullptr;
+    if (argc == 2 && strEqual(argv[1], "on")) {
+        if (Bluetooth::status().on) return outLine("already on");
+        if (overNetwork) return fail("bluetooth", "it turns the Wi-Fi off, and this session depends on it; use the serial console");
+        VfsNode* file = Vfs::resolvePath(Vfs::getRoot(), "/etc/hostname");
+        char name[30] = "morley";
+        for (u32 i = 0; file != nullptr && i < file->dataSize && i + 1 < sizeof(name); i++) {
+            u8 c = file->dataBuffer[i];
+            name[i] = c > ' ' ? (char)c : '\0';
+            name[i + 1] = '\0';
+            if (c <= ' ') break;
+        }
+        problem = Bluetooth::start(name);
+        if (problem != nullptr) return fail("bluetooth", problem);
+        out("Bluetooth on, Wi-Fi off. The board is announced as ");
+        outLine(name);
+        return;
+    }
+    if (argc == 2 && strEqual(argv[1], "off")) {
+        if (overBluetooth) return fail("bluetooth", "this session depends on it; use the serial console");
+        return Bluetooth::stop();
+    }
+    if (argc != 2 || !strEqual(argv[1], "scan")) return fail("bluetooth", "usage: bluetooth on | off | status | scan");
+    if (!Bluetooth::status().on) return fail("bluetooth", "it is off; run bluetooth on first");
+    static Bluetooth::Device devices[24];
+    u32 count = 0;
+    problem = Bluetooth::scan(devices, sizeof(devices) / sizeof(devices[0]), &count, BLUETOOTH_SCAN_MS, pauseFor);
+    if (problem != nullptr) return fail("bluetooth", problem);
+    outLine("SIGNAL    ADDRESS            KIND    NAME");
+    for (u32 i = 0; i < count; i++) {
+        const Bluetooth::Device& d = devices[i];
+        out(d.rssi > 0 ? " " : "-");
+        outU32((u32)(d.rssi > 0 ? d.rssi : -d.rssi));
+        out(d.rssi > -10 ? "   dBm  " : d.rssi > -100 ? "  dBm  " : " dBm  ");
+        outBluetoothAddress(d.address);
+        out(d.randomAddress ? "  random  " : "  fixed   ");
+        outLine(d.name[0] != '\0' ? d.name : "-");
+    }
 }

@@ -6,6 +6,7 @@
 
 #include "shell.h"
 #include "shellCore.h"
+#include "bluetooth.h"
 #include "commands.h"
 #include "demoTasks.h"
 #include "vfs.h"
@@ -421,7 +422,7 @@ static void readVersion(u32) {
 static void readTasks(u32) {
     static const char* const stateNames[] = { "-", "READY", "RUNNING", "BLOCKED", "SLEEPING", "ZOMBIE" };
     static Thread t;
-    outLine("ID    NAME        STATE     PRIO  CORE  CPU(ms)");
+    outLine("ID    NAME        STATE     PRIO  CORE  CPU(ms)   STACK FREE");
     for (u32 slot = 0; slot < MAX_THREADS; slot++) {
         if (!Scheduler::snapshotThread(slot, &t)) continue;
         outU32(t.threadId);
@@ -435,6 +436,10 @@ static void readTasks(u32) {
         out(t.assignedCore == SCHEDULER_ANY_CORE ? "ANY" : t.assignedCore == CORE_PRO ? "0  " : "1  ");
         out("   ");
         outU32(t.cpuTicks);
+        for (u32 n = t.cpuTicks / 10, width = 9; width > 0; width--, n /= 10) {
+            if (n == 0) outChar(' ');
+        }
+        outU32(Scheduler::unusedStack(t));
         outChar('\n');
     }
 }
@@ -1350,6 +1355,7 @@ static void cmdAi(u32 argc, char* argv[]) {
 #define WIFI_JOIN_MS 40000u
 
 bool overNetwork = false;
+bool overBluetooth = false;
 
 void outAddress(u32 address) {
     for (u32 i = 0; i < 4; i++) {
@@ -1652,6 +1658,7 @@ const Command commands[] = {
     GROUP("TASKS AND SCRIPTS"),
     { "ps",       cmdPs,       0, false, "ps",                          "list tasks" },
     { "top",      cmdTop,      0, false, "top",                         "processor used by each task" },
+    { "selftest", cmdSelftest, 0, false, "selftest",                    "check memory, tasks and locks" },
     { "kill",     cmdKill,     1, true,  "kill <id...>",                "end tasks" },
     { "pkill",    cmdPgrep,    1, true,  "pkill <name>",                "end tasks by name" },
     { "pgrep",    cmdPgrep,    1, false, "pgrep <name>",                "find tasks by name" },
@@ -1691,6 +1698,7 @@ const Command commands[] = {
 
     GROUP("NETWORK"),
     { "wifi",     cmdWifi,     1, false, "wifi <scan|join NAME|leave|status>", "list, join or leave Wi-Fi networks" },
+    { "bluetooth", cmdBluetooth, 1, false, "bluetooth <on|off|status|scan>", "SSH over Bluetooth, and devices around" },
     { "ping",     cmdPing,     1, false, "ping [-c count] <host>",      "test the way to a machine" },
     { "traceroute", cmdTraceroute, 1, false, "traceroute <host>",       "routers on the way to a machine" },
     { "host",     cmdHost,     1, false, "host <name>",                 "address of a name" },
@@ -2001,6 +2009,8 @@ static void serveSsh() {
 static bool consoleWanted; /* Ctrl+C typed on the console during a network session */
 static bool consoleTold;   /* another key was typed, and answered with the reason for the wait */
 
+static Connection* sshClient;
+
 /**
  * @brief Tells whether a network session may go on.
  * @return false after the client left or the console was asked for
@@ -2013,11 +2023,11 @@ static bool networkIsOpen() {
         else if (!consoleTold) UartDriver::putString("\r\nConsole in use by an SSH session. Ctrl+C ends it.\r\n");
         consoleTold = true;
     }
-    return !consoleWanted && Ip::isOpen();
+    return !consoleWanted && (overBluetooth ? Bluetooth::isOpen() : Ip::isOpen(sshClient));
 }
 
 /**
- * @brief Serves the SSH client that connected through the Wi-Fi, without showing it on the console.
+ * @brief Serves the SSH client that connected through the Wi-Fi or the Bluetooth, without showing it on the console.
  *
  * shortcut: the console waits until the client leaves, because all shell state is
  * shared; give each session its own state to serve both at the same time
@@ -2025,18 +2035,29 @@ static bool networkIsOpen() {
  * @author Érick Radmann
  */
 static void serveNetwork(u32 length) {
-    static const SshServer::Transport network = { Ip::read, Ip::write, networkIsOpen };
+    static const SshServer::Transport network = {
+        [](char* c) { return Ip::read(sshClient, c); },
+        [](const u8* data, u32 n) { Ip::write(sshClient, data, n); }, networkIsOpen };
+    static const SshServer::Transport bluetooth = { Bluetooth::read, Bluetooth::write, networkIsOpen };
     char typed[SHELL_LINE_MAX]; /* the session uses the same line buffer */
     for (u32 i = 0; i < length; i++) typed[i] = lineBuffer[i];
-    u32 peer = Ip::peer();
-    KernelLog::Line("ssh") << "connection from " << (peer >> 24) << "." << (peer >> 16 & 0xFF) << "." << (peer >> 8 & 0xFF)
-                           << "." << (peer & 0xFF);
+    if (sshClient == nullptr) {
+        KernelLog::Line("ssh") << "connection from the Bluetooth";
+    } else {
+        Ip::Peer client;
+        Ip::connection(0, &client);
+        u32 peer = client.address;
+        KernelLog::Line("ssh") << "connection from " << (peer >> 24) << "." << (peer >> 16 & 0xFF) << "." << (peer >> 8 & 0xFF)
+                               << "." << (peer & 0xFF);
+    }
     VfsNode* directory = cwd;
     consoleWanted = consoleTold = false;
-    overNetwork = true;
-    const char* problem = SshServer::serve(sshSession, &network);
-    overNetwork = false;
-    Ip::close();
+    overNetwork = sshClient != nullptr;
+    overBluetooth = !overNetwork;
+    const char* problem = SshServer::serve(sshSession, overNetwork ? &network : &bluetooth);
+    if (overNetwork) Ip::close(sshClient);
+    else Bluetooth::close();
+    overNetwork = overBluetooth = false;
     if (problem != nullptr) KernelLog::Line("ssh", KernelLog::Level::Warning) << problem;
     KernelLog::Line("ssh") << "connection ended";
     for (u32 i = 0; i < length; i++) lineBuffer[i] = typed[i];
@@ -2064,7 +2085,7 @@ static void interact() {
     while (terminal.isOpen() && !exitRequested) {
         char c;
         if (!terminal.get(&c)) {
-            if (terminal.get == UartDriver::tryGetChar && Ip::accept()) {
+            if (terminal.get == UartDriver::tryGetChar && ((sshClient = Ip::accept()) != nullptr || Bluetooth::accept())) {
                 serveNetwork(length);
                 historyPosition = historyCount;
             }

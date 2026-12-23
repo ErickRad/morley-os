@@ -58,6 +58,12 @@ public:
     static const char* start();
 
     /**
+     * @brief Turns the radio off and frees its memory for the Bluetooth. Nobody may be using it.
+     * @author Érick Radmann
+     */
+    static void stop();
+
+    /**
      * @brief Address of this radio.
      * @param address receives 6 bytes
      * @author Érick Radmann
@@ -94,6 +100,19 @@ public:
      * @author Érick Radmann
      */
     static bool receive(FrameFn handler);
+
+    /**
+     * @brief Sleeps until a frame arrives, wake is called or the time ends.
+     * @param milliseconds time limit
+     * @author Érick Radmann
+     */
+    static void wait(u32 milliseconds);
+
+    /**
+     * @brief Ends the wait of the network thread, because there is something to send.
+     * @author Érick Radmann
+     */
+    static void wake();
 
     /**
      * @brief Sends a frame and waits for its acknowledgement, repeating it if needed.

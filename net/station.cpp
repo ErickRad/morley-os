@@ -45,6 +45,7 @@
 #define KEEPALIVE_MS       20000u
 #define RETRY_FIRST_MS     1000u
 #define RETRY_LAST_MS      60000u
+#define SUSPEND_MS         5000u
 
 /**
  * @brief Network to join.
@@ -345,7 +346,7 @@ static bool listen(u32 milliseconds, Wifi::FrameFn handler, bool (*finished)()) 
     while (Scheduler::currentTick() - start < milliseconds && (finished == nullptr || !finished())) {
         if (version != wantedVersion) return false;
         while (Wifi::receive(handler)) {}
-        Scheduler::sleepTicks(1);
+        Wifi::wait(5);
     }
     return true;
 }
@@ -464,7 +465,7 @@ static const char* stay() {
             startFrame(FRAME_NULL, FLAG_TO_NETWORK, bssid);
             Wifi::transmit(frame, HEADER_BYTES);
         }
-        Scheduler::sleepTicks(1);
+        Wifi::wait(1);
     }
     return "disconnected";
 }
@@ -547,6 +548,32 @@ void Station::leave() {
     wantedVersion = wantedVersion + 1;
 }
 
+static bool isSuspended;
+
+bool Station::suspend() {
+    isSuspended = threadCreated && wanted.active;
+    leave();
+    for (u32 waited = 0; waited < SUSPEND_MS; waited++) {
+        if (!threadCreated || (version == wantedVersion && currentState == State::Off)) {
+            Ip::release();
+            return true;
+        }
+        Scheduler::sleepTicks(1);
+    }
+    resume();
+    return false;
+}
+
+void Station::resume() {
+    if (!isSuspended) return;
+    isSuspended = false;
+    if (wanted.active) return; /* another network was asked for meanwhile */
+    wanted.active = true;
+    currentState = State::Joining;
+    wantedVersion = wantedVersion + 1;
+}
+
+void Station::wake() { Wifi::wake(); }
 Station::State Station::state() { return currentState; }
 const char* Station::problem() { return lastProblem; }
 const char* Station::networkName() { return wanted.name; }

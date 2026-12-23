@@ -40,7 +40,9 @@ CHECKS = [
     ("sudo id", "uid=0(root) gid=0(root)"), ("id", re.compile("uid=1")), ("exit; id", re.compile("uid=0")),
     # clock and tasks
     ('date -s "2028-02-29 12:00:00"; date', re.compile("^Tue 2028-02-29 12:00:00")), ("date -s 2026-02-30", re.compile("invalid")),
-    ("run spin; pkill spin; pgrep spin || echo none", re.compile("none$")),
+    ("bluetooth on", re.compile("announced as")), ("bluetooth status", re.compile("^on, waiting")),
+    ("wifi scan", re.compile("Bluetooth is using the radio|radio is in use")), ("bluetooth off && bluetooth status", "off"),
+    ("selftest && echo fine", re.compile("fine$")), ("run spin; pkill spin; pgrep spin || echo none", re.compile("none$")),
     # hardware, without anything connected
     ("lshw", re.compile("Chip: +ESP32")), ("adc 34", re.compile(r"^GPIO34 +\d+ +\d+ mV")), ("adc 5", re.compile("analog pins")),
     ("pwm 4 1000 100; sleep 1; gpio 4", "1"), ("pwm 4 1000 0; sleep 1; gpio 4", "0"), ("pwm 4 off; pwm", ""), ("pwm 34 50 5", re.compile("input only")),
@@ -89,7 +91,17 @@ def main():
             print(f"FAIL {command}\n  got      {got!r}\n  expected {expected!r}")
     run("rm -rf /tmp/t/a /tmp/t/b /tmp/t/s /tmp/t/s.sh /tmp/t/r.sh")
     after = run("free")
-    if before != after:
+    def free_bytes(text):
+        """Reads the free memory from the output of free.
+
+        @param text output of free
+        @return bytes
+        @author Érick Radmann
+        """
+        return int(re.search(r"Heap free: +(\d+)", text).group(1))
+
+    # more free memory than before is fine: Bluetooth returns the SSH buffer until the next connection
+    if free_bytes(after) < free_bytes(before):
         failures += 1
         print(f"FAIL memory lost\n  before {before!r}\n  after  {after!r}")
     run("cd; rm -r /tmp/t")

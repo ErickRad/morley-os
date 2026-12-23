@@ -8,12 +8,15 @@
 #include "crc32.h"
 #include "flashDriver.h"
 #include "hwRegs.h"
+#include "spinlock.h"
 
 #define PAGE_SIZE        0x10000u
 #define MMU_TABLE        0x3FF10000u
 #define MMU_ENTRIES      256u
 #define MMU_INVALID      0x100u
-#define MMU_FIRST_CODE   77u /* 0x400D0000; constants start at entry 0, 0x3F400000 */
+#define MMU_FIRST_CODE   77u /* entry of CODE_START; the one of CONST_START is 0 */
+#define CODE_START       0x400D0000u
+#define CONST_START      0x3F400000u
 
 #define CACHE_CTRL_REG   (DR_REG_DPORT_BASE + 0x40)
 #define CACHE_ENABLE     (1u << 3)
@@ -38,6 +41,27 @@ __attribute__((section(".programsId"), used)) static volatile Identity identity 
 
 extern u32 _programsConstPages;
 
+/**
+ * @brief Stops the cache; until openCache nothing may run from flash.
+ * @author Érick Radmann
+ */
+static void closeCache() { clearRegBits(CACHE_CTRL_REG, CACHE_ENABLE | CACHE_FLUSH); }
+
+/**
+ * @brief Empties the cache and turns it on, for code and constants.
+ * @author Érick Radmann
+ */
+static void openCache() {
+    setRegBits(CACHE_CTRL_REG, CACHE_FLUSH);
+    while ((readReg32(CACHE_CTRL_REG) & CACHE_FLUSH_DONE) == 0) {
+    }
+    clearRegBits(CACHE_CTRL_REG, CACHE_FLUSH);
+    setRegBits(CACHE_CTRL1_REG, CACHE_MASK_ALL);
+    clearRegBits(CACHE_CTRL1_REG, CACHE_MASK_CODE | CACHE_MASK_CONST);
+    setRegBits(CACHE_CTRL_REG, CACHE_ENABLE);
+    __asm__ volatile("memw; isync");
+}
+
 u32 Programs::sizeBytes() { return identity.length; }
 
 bool Programs::map() {
@@ -50,7 +74,7 @@ bool Programs::map() {
     }
     if (crc != identity.crc) return false;
 
-    clearRegBits(CACHE_CTRL_REG, CACHE_ENABLE | CACHE_FLUSH);
+    closeCache();
     writeReg32(SPI0_CLOCK_REG, SPI0_CLOCK_40MHZ);
     u32 constPages = (u32)&_programsConstPages, pages = (length + PAGE_SIZE - 1) / PAGE_SIZE;
     for (u32 entry = 0; entry < MMU_ENTRIES; entry++) {
@@ -58,13 +82,15 @@ bool Programs::map() {
         bool isUsed = page < pages && (entry < constPages || entry >= MMU_FIRST_CODE);
         writeReg32(MMU_TABLE + 4 * entry, isUsed ? FLASH_ADDRESS / PAGE_SIZE + page : MMU_INVALID);
     }
-    setRegBits(CACHE_CTRL_REG, CACHE_FLUSH);
-    while ((readReg32(CACHE_CTRL_REG) & CACHE_FLUSH_DONE) == 0) {
-    }
-    clearRegBits(CACHE_CTRL_REG, CACHE_FLUSH);
-    setRegBits(CACHE_CTRL1_REG, CACHE_MASK_ALL);
-    clearRegBits(CACHE_CTRL1_REG, CACHE_MASK_CODE | CACHE_MASK_CONST);
-    setRegBits(CACHE_CTRL_REG, CACHE_ENABLE);
-    __asm__ volatile("memw; isync");
+    openCache();
     return true;
+}
+
+void Programs::mapPages(u32 address, u32 flashAddress, u32 pages) {
+    u32 state = disableIrqReturnState();
+    u32 entry = address >= CODE_START ? MMU_FIRST_CODE + (address - CODE_START) / PAGE_SIZE : (address - CONST_START) / PAGE_SIZE;
+    closeCache();
+    for (u32 i = 0; i < pages; i++) writeReg32(MMU_TABLE + 4 * (entry + i), flashAddress / PAGE_SIZE + i);
+    openCache();
+    restoreIrqState(state);
 }

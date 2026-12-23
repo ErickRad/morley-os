@@ -42,6 +42,19 @@ public:
     static void leave();
 
     /**
+     * @brief Leaves the network for some time, so the radio can be used for something else.
+     * @return false if the network thread did not stop
+     * @author Érick Radmann
+     */
+    static bool suspend();
+
+    /**
+     * @brief Joins again the network left by suspend, if there was one.
+     * @author Érick Radmann
+     */
+    static void resume();
+
+    /**
      * @brief Progress of the connection.
      * @return current state; the radio is free in Off and Failed
      * @author Érick Radmann
@@ -79,4 +92,10 @@ public:
      * @author Érick Radmann
      */
     static bool send(const u8 destination[6], u32 type, const u8* data, u32 length);
+
+    /**
+     * @brief Makes the network thread run Ip::poll now, because there is something to send.
+     * @author Érick Radmann
+     */
+    static void wake();
 };

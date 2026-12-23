@@ -406,13 +406,14 @@ name a..b
 get c0a84d01 8000
 put c0a84d01 8000 70000
 get c0a84d01 8000
+both c0a84d01 8000 8000
 get c0a84d01 8001
 get c0a84d63 8000
 fuzz 200000
 ping 0a070707 9 56
 """
     listener = socket.create_server(("0.0.0.0", 8000))
-    threading.Thread(target=serve, args=(listener, 3), daemon=True).start()
+    threading.Thread(target=serve, args=(listener, 5), daemon=True).start()
     with open("/proc/sys/net/ipv4/ip_forward", "w") as f:
         f.write("1")
     b = Board(folder, app="client", keys=lines.encode(), dns=True)
@@ -423,7 +424,8 @@ ping 0a070707 9 56
     good = f"open, {len(page)} bytes, sum {total}"
     expected = ["ping: arrived from c0a84d01, 56 bytes, same", "ping: arrived from c0a84d01, 500 bytes, same", "ping: waiting",
                 "ping: expired from c0a84d01", "ping: unreachable from c0a84d01", "name: 0a010203", "name: 0a010203",
-                "name: name not found", "name: no answer", f"get: {good}", "put: open, 0 bytes", f"get: {good}", "get: refused",
+                "name: name not found", "name: no answer", f"get: {good}", "put: open, 0 bytes", f"get: {good}",
+                f"both: {len(page)} bytes, sum {total}, {len(page)} bytes, sum {total}, third refused", "get: refused",
                 "get: no answer", "fuzz: good 01020304", "fuzz: done"]
     b.expect("fuzz: done", 40)
 
@@ -444,7 +446,7 @@ ping 0a070707 9 56
         icmp(random.choice((3, 11)), bytes(4) + quoted[:random.randrange(len(quoted) + 1)], target)
         time.sleep(0.002)
     expected.append("ping: waiting")
-    got = [line for line in b.output.splitlines() if re.match("(ping|name|get|put|fuzz): ", line)]
+    got = [line for line in b.output.splitlines() if re.match("(ping|name|get|put|both|fuzz): ", line)]
     assert len(got) == len(expected) and all(g.startswith(e) for g, e in zip(got, expected)), "\n".join(got)
     assert received == [(bytes(range(256)) * 6)[:1400] * 50], "data sent to the server"
     b.echo(5000)

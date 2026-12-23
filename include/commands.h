@@ -41,6 +41,7 @@ void cmdTrue(u32 argc, char* argv[]);
 void cmdTest(u32 argc, char* argv[]);
 void cmdMan(u32 argc, char* argv[]);
 void cmdTop(u32 argc, char* argv[]);
+void cmdSelftest(u32 argc, char* argv[]);
 void cmdPgrep(u32 argc, char* argv[]);
 void cmdLogger(u32 argc, char* argv[]);
 void cmdDate(u32 argc, char* argv[]);
@@ -68,6 +69,7 @@ void cmdArp(u32 argc, char* argv[]);
 void cmdNetstat(u32 argc, char* argv[]);
 void cmdWget(u32 argc, char* argv[]);
 void cmdNc(u32 argc, char* argv[]);
+void cmdBluetooth(u32 argc, char* argv[]);
 
 /**
  * @brief Contents of /bin/command.

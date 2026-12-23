@@ -39,13 +39,6 @@ public:
     void setKey(const u8 key[16]);
 
     /**
-     * @brief Encrypts one block.
-     * @param block 16 bytes, replaced by the result
-     * @author Érick Radmann
-     */
-    void encrypt(u8 block[16]) const;
-
-    /**
      * @brief Decrypts one block.
      * @param block 16 bytes, replaced by the result
      * @author Érick Radmann
@@ -86,6 +79,19 @@ public:
 
 private:
     /**
+     * @brief Hands the key to the AES circuit; must come before encrypt.
+     * @author Érick Radmann
+     */
+    void loadKey() const;
+
+    /**
+     * @brief Encrypts one block.
+     * @param block 16 bytes, the first one in the low bits; replaced by the result
+     * @author Érick Radmann
+     */
+    void encrypt(u32 block[4]) const;
+
+    /**
      * @brief Computes the CCM authenticator, not yet encrypted.
      * @param nonce 13 bytes
      * @param header authenticated data
@@ -95,7 +101,7 @@ private:
      * @param mac receives 16 bytes
      * @author Érick Radmann
      */
-    void authenticate(const u8 nonce[13], const u8* header, u32 headerLength, const u8* data, u32 length, u8 mac[16]) const;
+    void authenticate(const u8 nonce[13], const u8* header, u32 headerLength, const u8* data, u32 length, u32 mac[4]) const;
 
     /**
      * @brief Encrypts or decrypts with the CCM key stream.

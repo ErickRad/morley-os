@@ -96,6 +96,25 @@ extern "C" {
      */
     s32  windowedCallAsm(u32 function, u32 argument);
 
+    /**
+     * @brief Calls a function built for the windowed ABI, which can be interrupted and wait for semaphores.
+     * @param function address of the function
+     * @param argument its first argument
+     * @return value returned by the function
+     * @author Érick Radmann
+     */
+    s32  windowedRunAsm(u32 function, u32 argument);
+
+    /**
+     * @brief Same as windowedCallAsm, using another stack: for interrupts, which may find a thread with a small one.
+     * @param function address of the function
+     * @param argument its first argument
+     * @param stackTop end of the stack, multiple of 16
+     * @return value returned by the function
+     * @author Érick Radmann
+     */
+    s32  windowedCallOnStackAsm(u32 function, u32 argument, u32 stackTop);
+
     /* ISR scratch buffers (one per core), referenced by the assembly of
        the level 1 interrupt trampoline. Defined in interruptCore.cpp */
     extern ThreadContext isrScratchCore0;

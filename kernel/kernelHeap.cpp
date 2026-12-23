@@ -50,14 +50,21 @@ static u32 alignUp(u32 value, u32 alignment) {
     return (value + (alignment - 1)) & ~(alignment - 1);
 }
 
+static const HeapPlace* avoided;
+static u32 avoidedCount = 0;
+
+extern "C" void kernelHeapAvoid(const HeapPlace* places, u32 count) {
+    avoided = places;
+    avoidedCount = count;
+}
+
 /**
- * @brief Leaves a block with the size needed, if what remains is enough for another useful one.
- * @param block heap block
- * @param size bytes needed
+ * @brief Divides a block in two; the second one is free.
+ * @param block heap block, larger than size + HEAP_HEADER_SIZE
+ * @param size bytes that remain in the first one
  * @author Érick Radmann
  */
-static void split(HeapBlockHeader* block, u32 size) {
-    if (block->size < size + HEAP_HEADER_SIZE + HEAP_MIN_SPLIT_SIZE) return;
+static void cut(HeapBlockHeader* block, u32 size) {
     HeapBlockHeader* newBlock = (HeapBlockHeader*)((u8*)block + HEAP_HEADER_SIZE + size);
     newBlock->size = block->size - size - HEAP_HEADER_SIZE;
     newBlock->isFree = true;
@@ -68,32 +75,80 @@ static void split(HeapBlockHeader* block, u32 size) {
     block->size = size;
 }
 
-extern "C" u8* kernelHeapAlloc(u32 size, u32 alignment) {
-    if (alignment == 0) alignment = 4;
+/**
+ * @brief Leaves a block with the size needed, if what remains is enough for another useful one.
+ * @param block heap block
+ * @param size bytes needed
+ * @author Érick Radmann
+ */
+static void split(HeapBlockHeader* block, u32 size) {
+    if (block->size >= size + HEAP_HEADER_SIZE + HEAP_MIN_SPLIT_SIZE) cut(block, size);
+}
+
+/**
+ * @brief Puts data in a free block; what is before it, if anything, becomes another free block.
+ * @param block free block
+ * @param start address of the data, at the start of the block or at least HEAP_HEADER_SIZE after it
+ * @param size bytes needed after start
+ * @author Érick Radmann
+ */
+static void occupy(HeapBlockHeader* block, u32 start, u32 size) {
+    u32 before = start - ((u32)block + HEAP_HEADER_SIZE);
+    if (before > 0) {
+        cut(block, before - HEAP_HEADER_SIZE);
+        block = block->next;
+    }
+    split(block, size);
+    block->isFree = false;
+    totalUsed += block->size;
+}
+
+extern "C" bool kernelHeapTake(const HeapPlace* place) {
+    IrqSafeLockGuard guard(heapLock);
+    for (HeapBlockHeader* block = heapListHead; block != nullptr; block = block->next) {
+        u32 first = (u32)block + HEAP_HEADER_SIZE;
+        if (!block->isFree || place->end > first + block->size) continue;
+        if (place->start != first && place->start < first + HEAP_HEADER_SIZE) continue;
+        occupy(block, place->start, place->end - place->start);
+        return true;
+    }
+    return false;
+}
+
+/**
+ * @brief Allocates memory in the first block where it fits.
+ * @param size bytes
+ * @param alignment power of 2
+ * @param count how many of the avoided places to keep away from, while there is other room
+ * @return aligned pointer, or nullptr if there is no room
+ * @author Érick Radmann
+ */
+static u8* allocate(u32 size, u32 alignment, u32 count) {
     size = alignUp(size, 4); /* keeps every header aligned */
 
     IrqSafeLockGuard guard(heapLock);
-
-    HeapBlockHeader* block = heapListHead;
-    while (block != nullptr) {
-        if (block->isFree) {
-            u8* dataStart = (u8*)block + HEAP_HEADER_SIZE;
-            u8* alignedStart = (u8*)alignUp((u32)dataStart, alignment);
-            u32 paddingForAlign = (u32)(alignedStart - dataStart);
-            u32 neededSize = size + paddingForAlign;
-
-            if (block->size >= neededSize) {
-                split(block, neededSize);
-                block->isFree = false;
-                totalUsed += block->size;
-                return alignedStart;
+    for (;; count = 0) {
+        for (HeapBlockHeader* block = heapListHead; block != nullptr; block = block->next) {
+            if (!block->isFree) continue;
+            u32 first = (u32)block + HEAP_HEADER_SIZE, data = first;
+            u32 start = alignUp(first, alignment);
+            for (u32 i = 0; i < count; i++) {
+                if (start >= avoided[i].end || start + size + HEAP_HEADER_SIZE <= avoided[i].start) continue;
+                data = start = alignUp(avoided[i].end + HEAP_HEADER_SIZE, alignment < 16 ? 16 : alignment);
             }
+            if (start + size > first + block->size) continue;
+            occupy(block, data, start - data + size);
+            return (u8*)start;
         }
-        block = block->next;
+        if (count == 0) return nullptr; /* out of memory */
     }
-
-    return nullptr; /* out of memory */
 }
+
+extern "C" u8* kernelHeapAlloc(u32 size, u32 alignment) {
+    return allocate(size, alignment == 0 ? 4 : alignment, avoidedCount);
+}
+
+extern "C" u8* kernelHeapBorrow(u32 size) { return allocate(size, 4, 0); }
 
 /**
  * @brief Merges the block with the next one, if that is free.

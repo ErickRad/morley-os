@@ -1,6 +1,6 @@
 /**
  * @file ip.h
- * @brief Small IPv4 stack: ARP, DHCP, ping, questions over UDP and one TCP connection at a time.
+ * @brief Small IPv4 stack: ARP, DHCP, ping, questions over UDP and TCP connections.
  * @author Érick Radmann
  */
 
@@ -8,12 +8,14 @@
 
 #include "kernelTypes.h"
 
+struct Connection; /* ip.cpp */
+
 /**
  * @brief IPv4 over Station.
  *
  * prepare, linkUp, linkDown, receive and poll belong to the network side. The
- * connection functions are for the thread that serves SSH, which must run on
- * the same core.
+ * connection functions are for the other threads, which must run on the same
+ * core with a lower priority. Each connection belongs to one thread.
  * @author Érick Radmann
  */
 class Ip {
@@ -62,8 +64,15 @@ public:
         u32 address, mask, router, nameServer;
         u32 leaseSeconds;   /* until the address expires */
         u32 packetsIn, bytesIn, packetsOut, bytesOut;
-        bool isConnected;   /* with peer(), from ownPort to peerPort */
-        u32 ownPort, peerPort;
+    };
+
+    /**
+     * @brief The two ends of a connection.
+     * @author Érick Radmann
+     */
+    struct Peer {
+        bool isOpen;
+        u32 address, port, ownPort;
     };
 
     /**
@@ -86,6 +95,12 @@ public:
      * @author Érick Radmann
      */
     static void linkDown(bool keepConnection);
+
+    /**
+     * @brief Returns the memory of the connections, while the network thread is stopped. They take it again when needed.
+     * @author Érick Radmann
+     */
+    static void release();
 
     /**
      * @brief Handles a packet.
@@ -141,61 +156,68 @@ public:
     static void giveUp();
 
     /**
-     * @brief Starts a connection to another machine, used like the one of a client and ended with close.
+     * @brief Starts a connection to another machine; it must be ended with close, even if it fails.
      * @param address machine
      * @param port port
-     * @return false if the only connection is in use
+     * @return connection, or nullptr if all are in use or there is no memory
      * @author Érick Radmann
      */
-    static bool dial(u32 address, u32 port);
+    static Connection* dial(u32 address, u32 port);
 
     /**
-     * @brief Tells what happened to the connection started by dial.
+     * @brief Tells what happened to a connection started by dial.
+     * @param c connection
      * @return progress
      * @author Érick Radmann
      */
-    static Dial dialState();
+    static Dial dialState(const Connection* c);
 
     /**
      * @brief Takes the connection of a client that is waiting.
-     * @return false if there is none
+     * @return connection, or nullptr if there is none
      * @author Érick Radmann
      */
-    static bool accept();
+    static Connection* accept();
 
     /**
-     * @brief Address of the client.
-     * @return address of the current connection
+     * @brief Lists the connections.
+     * @param index position, from 0 (the SSH client)
+     * @param peer receives the two ends
+     * @return false after the last position
      * @author Érick Radmann
      */
-    static u32 peer();
+    static bool connection(u32 index, Peer* peer);
 
     /**
      * @brief Tells whether there is still something to read or somebody to write to.
+     * @param c connection
      * @return false after the client left or stopped answering
      * @author Érick Radmann
      */
-    static bool isOpen();
+    static bool isOpen(const Connection* c);
 
     /**
      * @brief Reads one byte without waiting.
+     * @param c connection
      * @param out receives the byte
      * @return false if there was nothing
      * @author Érick Radmann
      */
-    static bool read(char* out);
+    static bool read(Connection* c, char* out);
 
     /**
      * @brief Sends bytes, waiting for room in the buffer.
+     * @param c connection
      * @param data bytes
      * @param length number of bytes
      * @author Érick Radmann
      */
-    static void write(const u8* data, u32 length);
+    static void write(Connection* c, const u8* data, u32 length);
 
     /**
      * @brief Ends the connection after sending what is in the buffer.
+     * @param c connection, which can no longer be used
      * @author Érick Radmann
      */
-    static void close();
+    static void close(Connection* c);
 };

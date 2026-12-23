@@ -5,6 +5,7 @@
  */
 
 #include "aes.h"
+#include "hwRegs.h"
 
 const u8 aesSubstitution[256] = {
     0x63, 0x7C, 0x77, 0x7B, 0xF2, 0x6B, 0x6F, 0xC5, 0x30, 0x01, 0x67, 0x2B, 0xFE, 0xD7, 0xAB, 0x76,
@@ -51,11 +52,53 @@ void Aes128::setKey(const u8 key[16]) {
  */
 static inline u32 load(const u8* p) { return p[0] | (u32)p[1] << 8 | (u32)p[2] << 16 | (u32)p[3] << 24; }
 
-/* works on whole columns: this function limits the speed of the network */
-void Aes128::encrypt(u8 block[16]) const {
+#ifdef __XTENSA__
+
+#define AES_START_REG 0x3FF01000u
+#define AES_IDLE_REG  0x3FF01004u
+#define AES_MODE_REG  0x3FF01008u
+#define AES_KEY_REG   0x3FF01010u
+#define AES_TEXT_REG  0x3FF01030u
+
+/**
+ * @brief Reads a register of the AES circuit.
+ *
+ * The other core may use a peripheral at the same time, which damages the value read (ESP32 errata 3.10): reading
+ * another peripheral right before, with nothing in between, avoids it
+ * @param address register
+ * @return value
+ * @author Érick Radmann
+ */
+static inline u32 readAes(u32 address) {
+    u32 state, value;
+    __asm__ volatile("rsil %0, 15; l32i %1, %2, 0; l32i %1, %3, 0; wsr.ps %0; rsync"
+                     : "=&r"(state), "=&r"(value) : "r"(UART_DATE_REG), "r"(address));
+    return value;
+}
+
+/* shortcut: the circuit keeps one key and has no lock, so only the network thread may use it; add a lock for others */
+void Aes128::loadKey() const {
+    setRegBits(DPORT_PERI_CLK_EN_REG, 1);
+    clearRegBits(DPORT_PERI_RST_EN_REG, 0x19); /* the circuits of signature and secure boot also hold it in reset */
+    writeReg32(AES_MODE_REG, 0); /* encrypt, 128 bits */
+    for (u32 i = 0; i < 16; i += 4) writeReg32(AES_KEY_REG + i, load(&roundKeys[0][i]));
+}
+
+void Aes128::encrypt(u32 block[4]) const {
+    for (u32 i = 0; i < 4; i++) writeReg32(AES_TEXT_REG + 4 * i, block[i]);
+    writeReg32(AES_START_REG, 1);
+    while (readAes(AES_IDLE_REG) == 0) {}
+    for (u32 i = 0; i < 4; i++) block[i] = readAes(AES_TEXT_REG + 4 * i);
+}
+
+#else /* the tests on the PC */
+
+void Aes128::loadKey() const {}
+
+void Aes128::encrypt(u32 block[4]) const {
     const u8* k = &roundKeys[0][0];
-    u32 a = load(block) ^ load(k), b = load(block + 4) ^ load(k + 4);
-    u32 c = load(block + 8) ^ load(k + 8), d = load(block + 12) ^ load(k + 12);
+    u32 a = block[0] ^ load(k), b = block[1] ^ load(k + 4);
+    u32 c = block[2] ^ load(k + 8), d = block[3] ^ load(k + 12);
     for (u32 round = 1; round <= 10; round++) {
         k += 16;
         u32 next[4];
@@ -81,9 +124,13 @@ void Aes128::encrypt(u8 block[16]) const {
         c = next[2];
         d = next[3];
     }
-    const u32 result[4] = { a, b, c, d };
-    for (u32 i = 0; i < 16; i++) block[i] = (u8)(result[i / 4] >> (8 * (i % 4)));
+    block[0] = a;
+    block[1] = b;
+    block[2] = c;
+    block[3] = d;
 }
+
+#endif
 
 void Aes128::decrypt(u8 block[16]) const {
     u8 inverse[256]; /* rarely used: not worth 256 bytes of fixed memory */
@@ -122,54 +169,81 @@ bool Aes128::unwrap(u8* data, u32 length) const {
     return difference == 0;
 }
 
-void Aes128::authenticate(const u8 nonce[13], const u8* header, u32 headerLength, const u8* data, u32 length,
-                          u8 mac[16]) const {
-    mac[0] = 0x59; /* has a header, 8-byte MAC, 2-byte length */
-    for (u32 i = 0; i < 13; i++) mac[1 + i] = nonce[i];
-    mac[14] = (u8)(length >> 8);
-    mac[15] = (u8)length;
-    encrypt(mac);
-    mac[0] ^= (u8)(headerLength >> 8);
-    mac[1] ^= (u8)headerLength;
-    for (u32 i = 0; i < headerLength; i++) {
-        if (i > 0 && (i + 2) % 16 == 0) encrypt(mac);
-        mac[(i + 2) % 16] ^= header[i];
+/**
+ * @brief Mixes bytes into a block.
+ * @param block block
+ * @param data bytes
+ * @param length up to 16; the rest of the block does not change
+ * @author Érick Radmann
+ */
+static inline void mix(u32 block[4], const u8* data, u32 length) {
+    if (length >= 16) {
+        for (u32 i = 0; i < 4; i++) block[i] ^= load(data + 4 * i);
+        return;
     }
+    for (u32 i = 0; i < length; i++) block[i / 4] ^= (u32)data[i] << 8 * (i % 4);
+}
+
+/**
+ * @brief Builds the block that starts with a flag and the nonce, and ends with a number.
+ * @param block receives the block
+ * @param flag first byte
+ * @param nonce 13 bytes
+ * @param number last 2 bytes
+ * @author Érick Radmann
+ */
+static void numbered(u32 block[4], u8 flag, const u8 nonce[13], u32 number) {
+    u8 b[16] = { flag };
+    for (u32 i = 0; i < 13; i++) b[1 + i] = nonce[i];
+    b[14] = (u8)(number >> 8);
+    b[15] = (u8)number;
+    for (u32 i = 0; i < 4; i++) block[i] = load(b + 4 * i);
+}
+
+void Aes128::authenticate(const u8 nonce[13], const u8* header, u32 headerLength, const u8* data, u32 length,
+                          u32 mac[4]) const {
+    numbered(mac, 0x59, nonce, length); /* has a header, 8-byte MAC, 2-byte length */
     encrypt(mac);
-    for (u32 i = 0; i < length; i++) {
-        mac[i % 16] ^= data[i];
-        if (i % 16 == 15 || i + 1 == length) encrypt(mac);
+    u8 start[32] = { (u8)(headerLength >> 8), (u8)headerLength };
+    for (u32 i = 0; i < headerLength; i++) start[2 + i] = header[i];
+    for (u32 at = 0; at < 2 + headerLength; at += 16) {
+        mix(mac, start + at, 16);
+        encrypt(mac);
+    }
+    for (u32 at = 0; at < length; at += 16) {
+        mix(mac, data + at, length - at);
+        encrypt(mac);
     }
 }
 
 void Aes128::applyStream(const u8 nonce[13], u32 counter, u8* data, u32 length) const {
-    u8 stream[16];
-    for (u32 i = 0; i < length; i++) {
-        if (i % 16 == 0) {
-            stream[0] = 0x01;
-            for (u32 n = 0; n < 13; n++) stream[1 + n] = nonce[n];
-            stream[14] = (u8)(counter >> 8);
-            stream[15] = (u8)counter++;
-            encrypt(stream);
-        }
-        data[i] ^= stream[i % 16];
+    u32 first[4];
+    numbered(first, 0x01, nonce, 0);
+    for (u32 at = 0; at < length; at += 16, counter++) {
+        u32 stream[4] = { first[0], first[1], first[2], first[3] | (counter >> 8 & 0xFF) << 16 | (counter & 0xFF) << 24 };
+        encrypt(stream);
+        u32 n = length - at < 16 ? length - at : 16;
+        mix(stream, data + at, n);
+        for (u32 i = 0; i < n; i++) data[at + i] = (u8)(stream[i / 4] >> 8 * (i % 4));
     }
 }
 
 void Aes128::seal(const u8 nonce[13], const u8* header, u32 headerLength, u8* data, u32 length) const {
-    u8 mac[16];
+    u32 mac[4];
+    loadKey();
     authenticate(nonce, header, headerLength, data, length, mac);
-    applyStream(nonce, 0, mac, CCMP_MAC_SIZE);
+    applyStream(nonce, 0, (u8*)mac, CCMP_MAC_SIZE);
     applyStream(nonce, 1, data, length);
-    for (u32 i = 0; i < CCMP_MAC_SIZE; i++) data[length + i] = mac[i];
+    for (u32 i = 0; i < CCMP_MAC_SIZE; i++) data[length + i] = ((const u8*)mac)[i];
 }
 
 bool Aes128::open(const u8 nonce[13], const u8* header, u32 headerLength, u8* data, u32 length) const {
-    u8 mac[16];
+    u32 mac[4];
+    loadKey();
     applyStream(nonce, 1, data, length);
     authenticate(nonce, header, headerLength, data, length, mac);
-    applyStream(nonce, 0, mac, CCMP_MAC_SIZE);
+    applyStream(nonce, 0, (u8*)mac, CCMP_MAC_SIZE);
     u8 difference = 0;
-    for (u32 i = 0; i < CCMP_MAC_SIZE; i++) difference |= mac[i] ^ data[length + i];
+    for (u32 i = 0; i < CCMP_MAC_SIZE; i++) difference |= ((const u8*)mac)[i] ^ data[length + i];
     return difference == 0;
 }

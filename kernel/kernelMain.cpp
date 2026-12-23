@@ -5,6 +5,7 @@
  */
 
 #include "kernelTypes.h"
+#include "bluetoothController.h"
 #include "uartDriver.h"
 #include "kernelHeap.h"
 #include "scheduler.h"
@@ -15,6 +16,7 @@
 #include "statusLed.h"
 #include "timerDriver.h"
 #include "hwRegs.h"
+#include "interrupts.h"
 #include "clockDriver.h"
 #include "flashDriver.h"
 #include "kernelLog.h"
@@ -39,7 +41,7 @@ static void idleTaskCore0(void* arg) {
     (void)arg;
     for (;;) {
         Scheduler::reapZombies();
-        Scheduler::yield();
+        __asm__ volatile("waiti 0");
     }
 }
 
@@ -51,7 +53,7 @@ static void idleTaskCore0(void* arg) {
 static void idleTaskCore1(void* arg) {
     (void)arg;
     for (;;) {
-        Scheduler::yield();
+        __asm__ volatile("waiti 0");
     }
 }
 
@@ -71,6 +73,7 @@ static void disableFlashbootWatchdog() {
  */
 extern "C" void kernelBootCore0() {
     disableFlashbootWatchdog();
+    Interrupts::init();
     StatusLed::start();
     UartDriver::waitTransmitDone();
     ClockDriver::init();
@@ -88,6 +91,7 @@ extern "C" void kernelBootCore0() {
 
     u32 heapSize = (u32)(&_heapEnd - &_heapStart);
     kernelHeapInit(&_heapStart, heapSize);
+    kernelHeapAvoid(BluetoothController::places, 3);
     Log("memory") << "kernel " << (u32)(&_bssEnd - &_rodataStart) / 1024 << " KB data, "
                   << (u32)(&_iramEnd - &_iramStart) / 1024 << " KB code, heap " << heapSize / 1024 << " KB";
 

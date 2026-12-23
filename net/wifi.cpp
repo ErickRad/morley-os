@@ -5,19 +5,12 @@
  */
 #include "wifi.h"
 #include "clockDriver.h"
-#include "crc32.h"
-#include "flashDriver.h"
 #include "hwRegs.h"
+#include "interrupts.h"
 #include "kernelLog.h"
-#include "scheduler.h"
+#include "radioModule.h"
+#include "semaphore.h"
 #include "threadContext.h"
-
-#define MODULE_ADDRESS 0x2A0000u /* must match flash-radio in the Makefile */
-#define MODULE_MAGIC   0x3246524Du /* "MRF2" */
-#define CODE_START     0x40094400u /* must match radio/radio.ld */
-#define CODE_MAX       0xBC00u
-#define DATA_START     0x3FFFAC00u
-#define DATA_MAX       0x3400u
 
 /* MAC registers, from esp32-open-mac and esp-wifi-hal */
 #define BSSID_LOW_REG         0x3FF73000u
@@ -39,6 +32,10 @@
 #define RX_POLICY_ALL_BEACONS 0x110u
 #define CRYPTO_CONTROL_REG    0x3FF73800u
 
+#define EVENT_REG             0x3FF73C48u
+#define EVENT_CLEAR_REG       0x3FF73C4Cu
+#define EVENT_RECEIVED        0x01000024u /* any other one is about transmitting */
+
 /* first of the five transmit slots */
 #define TX_ERROR_CLEAR_REG    0x3FF73CBCu
 #define TX_ERROR_REG          0x3FF73CC0u
@@ -58,15 +55,16 @@
 #define TX_RESULT_REG         0x3FF74270u
 #define TX_RESULT_ERROR       0xF000u
 
-/* shortcut: each try uses the next speed: 24, 18, 12 and 6 Mbit/s. In a crowded channel the fast ones lose less,
-   because they are shorter, and 6 reaches the furthest. Choose by the losses measured if more speed is needed */
-#define TX_RATES       0xBAE9u /* hardware codes, the first one in the low digit */
-#define TX_RATE_COUNT  4u
-#define TX_RATE_FAR    0x0Bu
+#define TX_RATE_FAR    0x0Bu /* hardware code of 6 Mbit/s, for who does not acknowledge */
+#define TX_OVERHEAD_US 150u  /* wait for the channel, preamble and acknowledgement */
+#define TX_SHORT       400u  /* bytes; short and long frames are lost at different speeds */
 #define TX_ACK_TIME_US 60u
 #define TX_ATTEMPTS    16u
 #define TX_LIMIT_US    120000u
 #define FRAME_RETRY    0x08
+
+#define DPORT_CORE_RST_EN_REG 0x3FF000D0u
+#define MODEM_RESETS          0x21Du
 
 #define EFUSE_MAC_LOW_REG  0x3FF5A004u
 #define EFUSE_MAC_HIGH_REG 0x3FF5A008u
@@ -113,41 +111,34 @@ struct Descriptor {
 };
 
 static bool started;
+static Semaphore received, sent;
+
+/**
+ * @brief Speed for transmitting, and how well it has worked lately.
+ * @author Érick Radmann
+ */
+struct Rate {
+    u8 code;      /* of the hardware */
+    u8 megabits;  /* per second */
+    u8 chance[2]; /* of an acknowledgement, 255 = always; long and short frames */
+};
+static Rate rates[] = { { 0x8, 48, { 99, 60 } }, { 0xD, 36, { 100, 80 } }, { 0x9, 24, { 100, 160 } }, { 0xE, 18, { 90, 160 } },
+                        { 0xA, 12, { 80, 180 } }, { 0xB, 6, { 60, 200 } } };
+#define RATE_COUNT (sizeof(rates) / sizeof(rates[0]))
 static Descriptor* chainFirst;
 static Descriptor* chainLast;
 
-#define ENTRY ((const RadioEntry*)DATA_START)
+#define ENTRY ((const RadioEntry*)RadioModule::DATA_START)
 
 /**
- * @brief Loads the radio module from flash into the memory reserved for it.
- * @return nullptr, or the reason it failed
+ * @brief Interrupt handler of the MAC: wakes up who waits for a frame or for the end of a transmission.
  * @author Érick Radmann
  */
-static const char* loadModule() {
-    u32 header[4]; /* magic, CRC, code bytes, data bytes */
-    FlashDriver::read(MODULE_ADDRESS, (u8*)header, sizeof(header));
-    if (header[0] != MODULE_MAGIC || header[2] > CODE_MAX || header[3] > DATA_MAX || (header[2] | header[3]) % 4 != 0) {
-        return "no radio module in flash (run: make flash-radio)";
-    }
-    for (u32 at = 0; at < DATA_MAX; at += 4) writeReg32(DATA_START + at, 0);
-
-    u32 crc = crc32(0, &header[2], 8);
-    u32 block[64];
-    u32 total = header[2] + header[3];
-    for (u32 at = 0; at < total; at += sizeof(block)) {
-        u32 n = total - at < sizeof(block) ? total - at : sizeof(block);
-        FlashDriver::read(MODULE_ADDRESS + sizeof(header) + at, (u8*)block, n);
-        crc = crc32(crc, block, n);
-        for (u32 i = 0; i < n; i += 4) { /* IRAM only accepts 32-bit writes */
-            u32 offset = at + i;
-            writeReg32(offset < header[2] ? CODE_START + offset : DATA_START + offset - header[2], block[i / 4]);
-        }
-    }
-    __asm__ volatile("isync");
-    if (crc != header[1] || ENTRY->receiveBytes < BUFFERS * (BUFFER_BYTES + sizeof(Descriptor))) {
-        return "radio module is corrupted (run: make flash-radio)";
-    }
-    return nullptr;
+static void onEvent(void*) {
+    u32 events = readReg32(EVENT_REG);
+    writeReg32(EVENT_CLEAR_REG, events);
+    if ((events & EVENT_RECEIVED) != 0) received.give();
+    if ((events & ~EVENT_RECEIVED) != 0) sent.give();
 }
 
 /**
@@ -225,16 +216,30 @@ static void recycle(Descriptor* d) {
 
 const char* Wifi::start() {
     if (started) return nullptr;
-    const char* problem = loadModule();
+    const char* problem = RadioModule::load(RadioModule::User::Wifi);
     if (problem != nullptr) return problem;
+    if (ENTRY->receiveBytes < BUFFERS * (BUFFER_BYTES + sizeof(Descriptor))) return "the radio module is old (run: make flash-radio)";
     u32 begin = ClockDriver::micros();
     /* shortcut: blocks core 0 for 60 ms, so bytes arriving on the UART may be lost; save the calibration in flash if it matters */
     s32 error = windowedCallAsm(ENTRY->start, 0);
     if (error != 0) return "the radio did not start";
     KernelLog::Line("wifi") << "radio calibrated in " << (ClockDriver::micros() - begin) / 1000 << " ms";
     setupReceive();
+    writeReg32(EVENT_CLEAR_REG, 0xFFFFFFFFu);
+    Interrupts::attach(CPU_INTERRUPT_LINE_WIFI, onEvent, nullptr);
+    writeReg32(DPORT_PRO_MAC_INTR_MAP_REG, CPU_INTERRUPT_LINE_WIFI);
+    Interrupts::enable(CPU_INTERRUPT_LINE_WIFI);
     started = true;
     return nullptr;
+}
+
+void Wifi::stop() {
+    if (!started) return;
+    started = false;
+    Interrupts::disable(CPU_INTERRUPT_LINE_WIFI);
+    setRegBits(DPORT_CORE_RST_EN_REG, MODEM_RESETS); /* the MAC stops writing to the memory of the module */
+    clearRegBits(DPORT_CORE_RST_EN_REG, MODEM_RESETS);
+    RadioModule::release();
 }
 
 bool Wifi::parseBeacon(const u8* frame, u32 length, Network* n) {
@@ -307,6 +312,10 @@ bool Wifi::receive(FrameFn handler) {
     return true;
 }
 
+void Wifi::wait(u32 milliseconds) { received.take(milliseconds); }
+
+void Wifi::wake() { received.give(); }
+
 /**
  * @brief Sends a frame once.
  * @param d descriptor of the frame
@@ -320,6 +329,7 @@ bool Wifi::receive(FrameFn handler) {
 static bool transmitOnce(const Descriptor* d, u32 length, bool wantAck, u32 slots, u32 rate) {
     writeReg32(TX_DONE_CLEAR_REG, TX_SLOTS_MASK);
     writeReg32(TX_ERROR_CLEAR_REG, TX_SLOTS_MASK | TX_SLOTS_MASK << 16);
+    sent.take(0); /* what a previous transmission left */
     writeReg32(TX_ACCESS_REG, (readReg32(TX_ACCESS_REG) & ~TX_ACCESS_MASK) | TX_ACCESS_FIXED | slots << 12);
     writeReg32(TX_FORMAT_REG, TX_FORMAT_20MHZ | rate << 12 | length);
     writeReg32(TX_FORMAT2_REG, 0x20);
@@ -332,10 +342,35 @@ static bool transmitOnce(const Descriptor* d, u32 length, bool wantAck, u32 slot
     while (!done && !failed && ClockDriver::micros() - begin < TX_LIMIT_US) {
         done = (readReg32(TX_DONE_REG) & TX_SLOTS_MASK) != 0;
         failed = readReg32(TX_ERROR_REG) != 0;
+        if (!done && !failed) sent.take(2); /* the other tasks run meanwhile */
     }
     bool ok = done && (readReg32(TX_RESULT_REG) & TX_RESULT_ERROR) == 0;
     writeReg32(TX_START_REG, 0);
     return ok;
+}
+
+/**
+ * @brief Chooses the speed that delivers a frame in the shortest time, counting the repetitions it usually needs.
+ *
+ * In a crowded channel a slow frame is hit by the others more often, so the slowest speed is not the safest one
+ * @param length frame bytes
+ * @param attempt number of times it was already sent
+ * @return speed
+ * @author Érick Radmann
+ */
+static Rate* chooseRate(u32 length, u32 attempt) {
+    static u32 frames;
+    if (attempt == 0 && ++frames % 16 == 0) return &rates[frames / 16 % RATE_COUNT]; /* the others may have become better */
+    if (attempt % 4 == 3) return &rates[RATE_COUNT - 1 - attempt / 4 % 3];
+    Rate* best = rates;
+    u32 bestScore = 0;
+    for (Rate& r : rates) {
+        u32 score = ((u32)r.chance[length < TX_SHORT] << 16) / (TX_OVERHEAD_US + length * 8 / r.megabits);
+        if (score <= bestScore) continue;
+        bestScore = score;
+        best = &r;
+    }
+    return best;
 }
 
 bool Wifi::transmit(u8* frame, u32 length) {
@@ -348,8 +383,12 @@ bool Wifi::transmit(u8* frame, u32 length) {
     bool ok = false;
     for (u32 attempt = 0; attempt < TX_ATTEMPTS && !ok; attempt++) {
         u32 window = 16u << (attempt < 6 ? attempt : 6);
-        ok = transmitOnce(&d, length + 4, wantAck, readReg32(RNG_DATA_REG) & (window - 1),
-                          wantAck ? TX_RATES >> attempt % TX_RATE_COUNT * 4 & 0xF : TX_RATE_FAR);
+        Rate* rate = wantAck ? chooseRate(length, attempt) : nullptr;
+        ok = transmitOnce(&d, length + 4, wantAck, readReg32(RNG_DATA_REG) & (window - 1), wantAck ? rate->code : TX_RATE_FAR);
+        if (wantAck) {
+            u8& chance = rate->chance[length < TX_SHORT];
+            chance = (u8)(ok ? chance + (255 - chance) / 8 : chance - chance / 8);
+        }
         frame[1] |= FRAME_RETRY;
     }
     if (count++ % 4 == 0) windowedCallAsm(ENTRY->adjustPower, 0);

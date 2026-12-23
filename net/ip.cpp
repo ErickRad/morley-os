@@ -242,35 +242,57 @@ static const u8* route(u32 destination) {
  */
 enum class Tcp : u32 { Closed, Received, Requested, Open };
 
-static volatile Tcp state;
-static volatile bool taken;          /* the serving thread is using the connection */
-static volatile bool closing;        /* the serving thread has finished */
-static volatile bool peerFinished;   /* the client will not send anything else */
-static u8 peerHardware[6];
-static u32 peerAddress, peerPort;
-static u32 ownPort = Ip::PORT;
+/**
+ * @brief One TCP connection. The user thread and the network thread share it: each count is changed by only one of them.
+ * @author Érick Radmann
+ */
+struct Connection {
+    volatile Tcp state;
+    volatile bool taken;          /* a thread is using the connection */
+    volatile bool closing;        /* that thread has finished */
+    volatile bool peerFinished;   /* the other side will not send anything else */
+    u8 peerHardware[6];
+    u32 peerAddress, peerPort, ownPort;
 
-/* connection wanted by this side; peerAddress and peerPort are only changed after the previous one has ended */
-static volatile bool dialing;
-static volatile Ip::Dial dialResult;
-static u32 dialAddress, dialPort, dialTick;
+    /* connection wanted by this side */
+    volatile bool dialing;
+    volatile Ip::Dial dialResult;
+    u32 dialTick;
 
-/* the two buffers are circular; each count is changed by only one thread */
-static u8* inData;
-static volatile u32 inWritten, inRead;
-static u8* outData;
-static volatile u32 outWritten, outAcknowledged;
+    /* the two buffers are circular */
+    u8* inData;
+    volatile u32 inWritten, inRead;
+    u8* outData;
+    volatile u32 outWritten, outAcknowledged;
 
-static u32 firstNumber;              /* number of the first byte sent */
-static u32 oldest;                   /* first number not acknowledged */
-static u32 next;                     /* next number to send */
-static u32 highest;                  /* first number never sent */
-static u32 peerWindow, segmentSize;
-static u32 expected;                 /* next number from the client */
-static u32 offeredWindow;
-static bool answerDue;
-static u32 timer, wait, retries, repeated;
-static u32 opened, closed;           /* ticks */
+    u32 firstNumber;              /* number of the first byte sent */
+    u32 oldest;                   /* first number not acknowledged */
+    u32 next;                     /* next number to send */
+    u32 highest;                  /* first number never sent */
+    u32 peerWindow, segmentSize;
+    u32 expected;                 /* next number from the other side */
+    u32 offeredWindow;
+    bool answerDue;
+    u32 timer, wait, retries, repeated;
+    u32 opened, closed;           /* ticks */
+
+    bool allocate();
+    u32 room() const;
+    void sendSegment(u32 number, u32 flags, u32 length);
+    void drop();
+    void readSegmentSize(const u8* t, u32 header);
+    u32 begin(const u8* hardware, u32 address, u32 port);
+    void open(const u8* hardware, u32 address, const u8* t, u32 header);
+    void receiveDialAnswer(const u8* t, u32 header);
+    bool acknowledge(const u8* t, u32 length);
+    void receive(const u8* hardware, const u8* t, u32 header, u32 length);
+    void startDial();
+    void poll();
+};
+
+/* the first one serves SSH clients, the others belong to the commands; one of those may still be saying goodbye */
+static Connection connections[3];
+static Connection& sshPort = connections[0];
 
 /* last request that arrived while the port was busy, answered when it is free */
 static bool requestWaits;
@@ -294,11 +316,22 @@ static bool before(u32 a, u32 b) { return (s32)(a - b) < 0; }
 static inline void publish() { __asm__ volatile("" ::: "memory"); }
 
 /**
+ * @brief Reserves the buffers.
+ * @return false if there is not enough memory
+ * @author Érick Radmann
+ */
+bool Connection::allocate() {
+    if (inData == nullptr) inData = kernelHeapBorrow(2 * BUFFER_SIZE);
+    outData = inData + BUFFER_SIZE;
+    return inData != nullptr;
+}
+
+/**
  * @brief Room to receive.
  * @return bytes
  * @author Érick Radmann
  */
-static u32 room() { return closing ? BUFFER_SIZE : BUFFER_SIZE - (inWritten - inRead); }
+u32 Connection::room() const { return closing ? BUFFER_SIZE : BUFFER_SIZE - (inWritten - inRead); }
 
 /**
  * @brief Finishes the TCP segment whose data is already in packet, and sends it.
@@ -329,13 +362,13 @@ static void sendTcp(const u8* hardware, u32 address, u32 ports, u32 number, u32 
 }
 
 /**
- * @brief Sends a segment of the current connection.
+ * @brief Sends a segment.
  * @param number sequence number of the first byte
  * @param flags FLAG_...
  * @param length data bytes, taken from outData
  * @author Érick Radmann
  */
-static void sendSegment(u32 number, u32 flags, u32 length) {
+void Connection::sendSegment(u32 number, u32 flags, u32 length) {
     u8* data = packet + IP_HEADER + TCP_HEADER;
     u32 options = 0;
     if ((flags & FLAG_SYN) != 0) {
@@ -354,7 +387,7 @@ static void sendSegment(u32 number, u32 flags, u32 length) {
  * @brief Forgets the connection.
  * @author Érick Radmann
  */
-static void drop() {
+void Connection::drop() {
     if (state == Tcp::Requested) dialResult = Ip::Dial::NoAnswer;
     state = Tcp::Closed;
 }
@@ -380,7 +413,7 @@ static void refuse(const u8* hardware, u32 address, const u8* t, u32 length) {
  * @param header bytes of the TCP header
  * @author Érick Radmann
  */
-static void readSegmentSize(const u8* t, u32 header) {
+void Connection::readSegmentSize(const u8* t, u32 header) {
     segmentSize = DEFAULT_SEGMENT;
     for (u32 at = TCP_HEADER; at < header && t[at] != 0;) {
         if (t[at] == 1) {
@@ -403,7 +436,7 @@ static void readSegmentSize(const u8* t, u32 header) {
  * @return random number
  * @author Érick Radmann
  */
-static u32 begin(const u8* hardware, u32 address, u32 port) {
+u32 Connection::begin(const u8* hardware, u32 address, u32 port) {
     copy(peerHardware, hardware, 6);
     peerAddress = address;
     peerPort = port;
@@ -427,7 +460,7 @@ static u32 begin(const u8* hardware, u32 address, u32 port) {
  * @param header bytes of the TCP header
  * @author Érick Radmann
  */
-static void open(const u8* hardware, u32 address, const u8* t, u32 header) {
+void Connection::open(const u8* hardware, u32 address, const u8* t, u32 header) {
     begin(hardware, address, read16(t));
     ownPort = Ip::PORT;
     expected = read32(t + 4) + 1;
@@ -442,7 +475,7 @@ static void open(const u8* hardware, u32 address, const u8* t, u32 header) {
  * @param header bytes of the TCP header
  * @author Érick Radmann
  */
-static void receiveDialAnswer(const u8* t, u32 header) {
+void Connection::receiveDialAnswer(const u8* t, u32 header) {
     u32 flags = t[13];
     /* SECURITY: only who saw the request knows its number */
     if ((flags & FLAG_ACK) == 0 || read32(t + 8) != firstNumber) return;
@@ -470,7 +503,7 @@ static void receiveDialAnswer(const u8* t, u32 header) {
  * @return false if the segment must be ignored
  * @author Érick Radmann
  */
-static bool acknowledge(const u8* t, u32 length) {
+bool Connection::acknowledge(const u8* t, u32 length) {
     u32 number = read32(t + 8), window = read16(t + 14);
     if (before(highest, number)) { /* never sent */
         if (state == Tcp::Received) refuse(peerHardware, peerAddress, t, 0);
@@ -501,40 +534,17 @@ static bool acknowledge(const u8* t, u32 length) {
 }
 
 /**
- * @brief Handles a TCP segment.
+ * @brief Handles a segment of this connection.
  * @param hardware hardware address of the sender
- * @param address sender
  * @param t segment; untrusted
- * @param length segment bytes
+ * @param header bytes of the TCP header
+ * @param length data bytes
  * @author Érick Radmann
  */
-static void receiveTcp(const u8* hardware, u32 address, const u8* t, u32 length) {
-    if (length < TCP_HEADER || checksum(t, length, addressSum(address, ownAddress, PROTOCOL_TCP, length)) != 0) return;
-    u32 header = (t[12] >> 4) * 4u;
-    if (header < TCP_HEADER || header > length) return;
+void Connection::receive(const u8* hardware, const u8* t, u32 header, u32 length) {
     u32 flags = t[13], number = read32(t + 4);
     const u8* data = t + header;
-    length -= header;
     u32 occupied = length + ((flags & FLAG_SYN) != 0) + ((flags & FLAG_FIN) != 0);
-
-    bool current = state != Tcp::Closed && address == peerAddress && read16(t) == peerPort && read16(t + 2) == ownPort;
-    if (!current) {
-        bool isRequest = (flags & (FLAG_SYN | FLAG_ACK | FLAG_RST | FLAG_FIN)) == FLAG_SYN && read16(t + 2) == Ip::PORT;
-        if (!isRequest) return refuse(hardware, address, t, occupied);
-        u32 now = Scheduler::currentTick();
-        bool isFree = (state == Tcp::Closed && !taken) ||
-                      (state == Tcp::Received && now - opened > SYN_KEEP_MS) ||
-                      (closing && oldest - firstNumber >= outWritten); /* only the goodbye is missing */
-        requestWaits = !isFree;
-        if (isFree) return open(hardware, address, t, header);
-        /* refusing would also reject whoever comes right after a client whose goodbye got lost */
-        copy(requestHardware, hardware, 6);
-        requestAddress = address;
-        requestTick = now;
-        copy(request, t, header);
-        return;
-    }
-
     if (state == Tcp::Requested) return receiveDialAnswer(t, header);
     if ((flags & FLAG_RST) != 0) {
         /* SECURITY: only the exact number, so that strangers cannot guess it */
@@ -573,29 +583,75 @@ static void receiveTcp(const u8* hardware, u32 address, const u8* t, u32 length)
 }
 
 /**
+ * @brief Handles a TCP segment.
+ * @param hardware hardware address of the sender
+ * @param address sender
+ * @param t segment; untrusted
+ * @param length segment bytes
+ * @author Érick Radmann
+ */
+static void receiveTcp(const u8* hardware, u32 address, const u8* t, u32 length) {
+    if (length < TCP_HEADER || checksum(t, length, addressSum(address, ownAddress, PROTOCOL_TCP, length)) != 0) return;
+    u32 header = (t[12] >> 4) * 4u;
+    if (header < TCP_HEADER || header > length) return;
+    u32 flags = t[13];
+    length -= header;
+    for (Connection& c : connections) {
+        if (c.state != Tcp::Closed && address == c.peerAddress && read16(t) == c.peerPort && read16(t + 2) == c.ownPort) {
+            return c.receive(hardware, t, header, length);
+        }
+    }
+
+    bool isRequest = (flags & (FLAG_SYN | FLAG_ACK | FLAG_RST | FLAG_FIN)) == FLAG_SYN && read16(t + 2) == Ip::PORT;
+    if (!isRequest) return refuse(hardware, address, t, length + ((flags & FLAG_SYN) != 0) + ((flags & FLAG_FIN) != 0));
+    u32 now = Scheduler::currentTick();
+    bool isFree = (sshPort.state == Tcp::Closed && !sshPort.taken) ||
+                  (sshPort.state == Tcp::Received && now - sshPort.opened > SYN_KEEP_MS) ||
+                  (sshPort.closing && sshPort.oldest - sshPort.firstNumber >= sshPort.outWritten); /* only the goodbye is missing */
+    requestWaits = !isFree;
+    if (isFree && !sshPort.allocate()) return; /* the client asks again */
+    if (isFree) return sshPort.open(hardware, address, t, header);
+    /* refusing would also reject whoever comes right after a client whose goodbye got lost */
+    copy(requestHardware, hardware, 6);
+    requestAddress = address;
+    requestTick = now;
+    copy(request, t, header);
+}
+
+/**
+ * @brief Asks for the connection wanted by this side, as soon as it is known where to.
+ * @author Érick Radmann
+ */
+void Connection::startDial() {
+    const u8* hardware = route(peerAddress);
+    if (hardware != nullptr) {
+        ownPort = 0xC000u | (begin(hardware, peerAddress, peerPort) & 0x3FFF); /* the range for temporary ports */
+        for (const Connection& c : connections) {
+            if (&c != this && c.state != Tcp::Closed && c.ownPort == ownPort) return; /* another number next time */
+        }
+        expected = 0;
+        state = Tcp::Requested;
+        dialing = false;
+    } else if (Scheduler::currentTick() - dialTick > ROUTE_LIMIT_MS) {
+        dialResult = Ip::Dial::NoAnswer;
+        dialing = false;
+    }
+}
+
+/**
  * @brief Sends what the connection has to send now.
  * @author Érick Radmann
  */
-static void pollTcp() {
+void Connection::poll() {
     u32 now = Scheduler::currentTick();
-    if (requestWaits && now - requestTick > REQUEST_KEEP_MS) requestWaits = false;
-    if (requestWaits && state == Tcp::Closed && !taken) {
-        requestWaits = false;
-        open(requestHardware, requestAddress, request, (request[12] >> 4) * 4u);
-    }
-    if (dialing && state == Tcp::Closed) {
-        const u8* hardware = route(dialAddress);
-        if (hardware != nullptr) {
-            ownPort = 0xC000u | (begin(hardware, dialAddress, dialPort) & 0x3FFF); /* the range for temporary ports */
-            expected = 0;
-            state = Tcp::Requested;
-            dialing = false;
-        } else if (now - dialTick > ROUTE_LIMIT_MS) {
-            dialResult = Ip::Dial::NoAnswer;
-            dialing = false;
+    if (dialing && state == Tcp::Closed) startDial();
+    if (state == Tcp::Closed) {
+        if (!taken && inData != nullptr && this != &sshPort) { /* nobody uses it: return the memory */
+            kernelHeapFree(inData);
+            inData = nullptr;
         }
+        return;
     }
-    if (state == Tcp::Closed) return;
     if (state == Tcp::Requested && closing) return drop();
     if (oldest != next && now - timer >= wait) {
         if (++retries > (state == Tcp::Open ? RETRIES : SYN_RETRIES)) return drop();
@@ -644,63 +700,102 @@ static void pollTcp() {
     if (answerDue) sendSegment(next, 0, 0);
 }
 
-bool Ip::accept() {
-    if (taken || closing || state != Tcp::Open) return false;
-    taken = true;
-    return true;
+/**
+ * @brief Does the work of every connection.
+ * @author Érick Radmann
+ */
+static void pollTcp() {
+    if (requestWaits && Scheduler::currentTick() - requestTick > REQUEST_KEEP_MS) requestWaits = false;
+    if (requestWaits && sshPort.state == Tcp::Closed && !sshPort.taken && sshPort.allocate()) {
+        requestWaits = false;
+        sshPort.open(requestHardware, requestAddress, request, (request[12] >> 4) * 4u);
+    }
+    for (Connection& c : connections) c.poll();
 }
 
-u32 Ip::peer() { return peerAddress; }
+Connection* Ip::accept() {
+    if (sshPort.taken || sshPort.closing || sshPort.state != Tcp::Open) return nullptr;
+    sshPort.taken = true;
+    return &sshPort;
+}
 
-bool Ip::isOpen() { return state == Tcp::Open && !(peerFinished && inWritten == inRead); }
+bool Ip::isOpen(const Connection* c) { return c->state == Tcp::Open && !(c->peerFinished && c->inWritten == c->inRead); }
 
-bool Ip::read(char* out) {
-    if (inWritten == inRead) return false;
-    *out = (char)inData[inRead % BUFFER_SIZE];
+bool Ip::read(Connection* c, char* out) {
+    if (c->inWritten == c->inRead) return false;
+    *out = (char)c->inData[c->inRead % BUFFER_SIZE];
     publish();
-    inRead = inRead + 1;
+    c->inRead = c->inRead + 1;
     return true;
 }
 
-void Ip::write(const u8* data, u32 length) {
+void Ip::write(Connection* c, const u8* data, u32 length) {
     u32 progress = Scheduler::currentTick();
-    while (length > 0 && state == Tcp::Open) {
-        u32 n = BUFFER_SIZE - (outWritten - outAcknowledged);
+    while (length > 0 && c->state == Tcp::Open) {
+        u32 waiting = c->outWritten - c->outAcknowledged;
+        u32 n = BUFFER_SIZE - waiting;
         if (n > length) n = length;
-        for (u32 i = 0; i < n; i++) outData[(outWritten + i) % BUFFER_SIZE] = data[i];
+        for (u32 i = 0; i < n; i++) c->outData[(c->outWritten + i) % BUFFER_SIZE] = data[i];
         publish();
-        outWritten = outWritten + n;
+        c->outWritten = c->outWritten + n;
         data += n;
         length -= n;
+        /* while something travels, the rest waits for the answer or for the next tick and leaves in larger packets */
+        if (waiting == 0) Station::wake();
         if (n > 0) progress = Scheduler::currentTick();
-        else if (Scheduler::currentTick() - progress > WRITE_LIMIT_MS) return drop();
+        else if (Scheduler::currentTick() - progress > WRITE_LIMIT_MS) return c->drop();
         if (length > 0) Scheduler::yield();
     }
 }
 
-bool Ip::dial(u32 address, u32 port) {
-    if (taken) return false;
-    taken = true; /* from now on nobody else can connect */
-    if (state != Tcp::Closed) {
-        taken = false;
-        return false;
+Connection* Ip::dial(u32 address, u32 port) {
+    for (Connection& c : connections) {
+        /* the network thread only returns the memory after it is done with the connection */
+        if (&c == &sshPort || c.taken || c.inData != nullptr || c.state != Tcp::Closed) continue;
+        c.taken = true; /* first: the network thread frees the memory of connections without a user */
+        if (!c.allocate()) {
+            c.taken = false;
+            return nullptr;
+        }
+        c.peerAddress = address;
+        c.peerPort = port;
+        c.dialTick = Scheduler::currentTick();
+        c.dialResult = Dial::Waiting;
+        c.inWritten = c.inRead = 0;
+        publish();
+        c.dialing = true;
+        Station::wake();
+        return &c;
     }
-    dialAddress = address;
-    dialPort = port;
-    dialTick = Scheduler::currentTick();
-    dialResult = Dial::Waiting;
-    publish();
-    dialing = true;
+    return nullptr;
+}
+
+Ip::Dial Ip::dialState(const Connection* c) { return c->dialResult; }
+
+void Ip::close(Connection* c) {
+    c->dialing = false;
+    c->closed = Scheduler::currentTick();
+    c->closing = true;
+    c->taken = false;
+    Station::wake();
+}
+
+bool Ip::connection(u32 index, Peer* peer) {
+    if (index >= sizeof(connections) / sizeof(connections[0])) return false;
+    const Connection& c = connections[index];
+    peer->isOpen = c.state == Tcp::Open;
+    peer->address = c.peerAddress;
+    peer->port = c.peerPort;
+    peer->ownPort = c.ownPort;
     return true;
 }
 
-Ip::Dial Ip::dialState() { return dialResult; }
-
-void Ip::close() {
-    dialing = false;
-    closed = Scheduler::currentTick();
-    closing = true;
-    taken = false;
+/**
+ * @brief Forgets every connection.
+ * @author Érick Radmann
+ */
+static void dropAll() {
+    for (Connection& c : connections) c.drop();
 }
 
 /* ------------------------------------------------------------------- DHCP */
@@ -832,7 +927,7 @@ static void receiveDhcp(const u8* d, u32 length) {
         nameServer = newDns;
         if (dhcp == Dhcp::Bound) return;
         dhcp = Dhcp::Bound;
-        if (lastAddress != given) drop(); /* a connection cannot change address */
+        if (lastAddress != given) dropAll(); /* a connection cannot change address */
         lastAddress = given;
         ownAddress = given;
         KernelLog::Line("net") << "address " << (given >> 24) << "." << (given >> 16 & 0xFF) << "." << (given >> 8 & 0xFF)
@@ -961,6 +1056,7 @@ void Ip::ask(Question* q) {
     questionSent = false;
     publish();
     question = q;
+    Station::wake();
 }
 
 /* the network thread runs before the others on the same core, so it is never in the middle of an answer here */
@@ -1031,11 +1127,7 @@ void Ip::poll() {
     pollQuestion();
 }
 
-bool Ip::prepare() {
-    if (inData == nullptr) inData = kernelHeapAlloc(2 * BUFFER_SIZE, 4);
-    outData = inData + BUFFER_SIZE;
-    return inData != nullptr;
-}
+bool Ip::prepare() { return sshPort.allocate(); }
 
 void Ip::linkUp(const u8 address[6]) {
     copy(self, address, 6);
@@ -1047,7 +1139,15 @@ void Ip::linkUp(const u8 address[6]) {
 
 void Ip::linkDown(bool keepConnection) {
     linked = false;
-    if (!keepConnection) drop();
+    if (!keepConnection) dropAll();
+}
+
+void Ip::release() {
+    for (Connection& c : connections) {
+        if (c.taken) continue;
+        kernelHeapFree(c.inData);
+        c.inData = nullptr;
+    }
 }
 
 u32 Ip::address() { return linked ? ownAddress : 0; }
@@ -1065,9 +1165,6 @@ Ip::Status Ip::status() {
     s.router = router;
     s.nameServer = nameServer;
     s.leaseSeconds = (leaseMs - (Scheduler::currentTick() - leaseStart)) / 1000;
-    s.isConnected = state == Tcp::Open;
-    s.ownPort = ownPort;
-    s.peerPort = peerPort;
     return s;
 }
 

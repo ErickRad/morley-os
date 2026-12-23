@@ -9,7 +9,8 @@ MEMORY
     flash_code (RX) : ORIGIN = 0x400D0000, LENGTH = 0x100000
     /* where they are in the flash: 0x40000 to 0x1FFFFF */
     flash_image (R) : ORIGIN = 0x40000, LENGTH = 0x1C0000
-    dram_seg (RW)  : ORIGIN = 0x3FFB0000, LENGTH = 0x30000
+    /* 16 bytes earlier than the bank, for the header of a heap block that starts exactly there */
+    dram_seg (RW)  : ORIGIN = 0x3FFAFFF0, LENGTH = 0x30010
     /* the ROM uses the start of this bank, and more of it only while booting */
     dram2_seg (RW) : ORIGIN = 0x3FFE4400, LENGTH = 0x16800
 }
@@ -73,6 +74,7 @@ SECTIONS
         *shell/*.o(.rodata .rodata.*)
         *net/sshServer.o(.rodata .rodata.*)
         *net/dns.o(.rodata .rodata.*)
+        *net/bluetooth.o(.rodata .rodata.*)
         *drivers/i2cDriver.o(.rodata .rodata.*)
         . = ALIGN(4);
     } > flash_const AT> flash_image
@@ -82,6 +84,7 @@ SECTIONS
         *shell/*.o(.literal .literal.* .text .text.*)
         *net/sshServer.o(.literal .literal.* .text .text.*)
         *net/dns.o(.literal .literal.* .text .text.*)
+        *net/bluetooth.o(.literal .literal.* .text .text.*)
         *drivers/i2cDriver.o(.literal .literal.* .text .text.*)
         . = ALIGN(4);
     } > flash_code
@@ -102,6 +105,21 @@ SECTIONS
         . = ALIGN(4);
         _iramEnd = .;
     } > iram_seg
+
+
+    /*
+     * Kernel heap. First, because the Bluetooth controller needs fixed places
+     * from 0x3FFB0000 to 0x3FFBDB5C while it is on, and only the heap can lend
+     * them (net/bluetoothController.cpp).
+     */
+    .heap (NOLOAD) :
+    {
+        _heapStart = .;
+
+        . += 0x18000;
+
+        _heapEnd = .;
+    } > dram_seg
 
 
     /*
@@ -169,24 +187,8 @@ SECTIONS
 
 
     /*
-     * Kernel heap.
-     */
-    .heap :
-    {
-        . = ALIGN(16);
-
-        _heapStart = .;
-
-        . += 0x18000;
-
-        _heapEnd = .;
-
-        . = ALIGN(16);
-    } > dram_seg
-
-
-    /*
-     * Per-core stacks.
+     * Stacks of the boot. The one of core 0 later serves the interrupts of the
+     * Bluetooth controller.
      */
     .stack :
     {
@@ -199,7 +201,7 @@ SECTIONS
         . = ALIGN(16);
 
         _core1StackBottom = .;
-        . += 0x2000;
+        . += 0x1000;
         _core1StackTop = .;
 
         . = ALIGN(16);

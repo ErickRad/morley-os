@@ -63,9 +63,12 @@ void cmdSudo(u32 argc, char* argv[]) {
  */
 void cmdWho(u32, char*[]) {
     out(Vfs::user == Vfs::ROOT ? "root    " : "morley  ");
+    if (overBluetooth) return outLine("ssh over Bluetooth");
     if (!overNetwork) return outLine("serial port");
     out("ssh from ");
-    outAddress(Ip::peer());
+    Ip::Peer client;
+    Ip::connection(0, &client);
+    outAddress(client.address);
     outChar('\n');
 }
 

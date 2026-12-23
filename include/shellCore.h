@@ -150,6 +150,7 @@ void processLine(const char* line);
 extern Terminal terminal;
 extern bool commandFailed;
 extern bool overNetwork;          /* the current session arrived through the Wi-Fi */
+extern bool overBluetooth;        /* or through the Bluetooth */
 extern Capture* capture;          /* destination of the output, or nullptr for the terminal */
 extern VfsNode* cwd;
 extern VfsNode* homeDir;

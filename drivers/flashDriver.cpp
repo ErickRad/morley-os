@@ -125,6 +125,7 @@ bool FlashDriver::init() {
 }
 
 void FlashDriver::read(u32 address, u8* out, u32 length) {
+    Scheduler::setFlashBusy(true);
     writeReg32(SPI_CTRL, SPI_CTRL_WP | SPI_CTRL_DUAL);
     writeReg32(SPI_USER1, (23u << 26) | 7u);
     writeReg32(SPI_USER2, (7u << 28) | FLASH_READ);
@@ -147,26 +148,33 @@ void FlashDriver::read(u32 address, u8* out, u32 length) {
         length -= n;
     }
     writeReg32(SPI_CTRL, SPI_CTRL_WP);
+    Scheduler::setFlashBusy(false);
 }
 
 bool FlashDriver::eraseSector(u32 address) {
+    Scheduler::setFlashBusy(true);
     transfer(FLASH_WRITE_EN, NO_ADDRESS, nullptr, nullptr, 0);
     transfer(FLASH_ERASE_4K, address & ~(SECTOR_SIZE - 1), nullptr, nullptr, 0);
-    return waitIdle();
+    bool ok = waitIdle();
+    Scheduler::setFlashBusy(false);
+    return ok;
 }
 
 bool FlashDriver::write(u32 address, const u8* data, u32 length) {
-    while (length > 0) {
+    Scheduler::setFlashBusy(true);
+    bool ok = true;
+    while (ok && length > 0) {
         /* one write cannot cross a page boundary */
         u32 n = PAGE_BYTES - address % PAGE_BYTES;
         if (n > FIFO_BYTES) n = FIFO_BYTES;
         if (n > length) n = length;
         transfer(FLASH_WRITE_EN, NO_ADDRESS, nullptr, nullptr, 0);
         transfer(FLASH_PROGRAM, address, data, nullptr, n);
-        if (!waitIdle()) return false;
+        ok = waitIdle();
         address += n;
         data += n;
         length -= n;
     }
-    return true;
+    Scheduler::setFlashBusy(false);
+    return ok;
 }

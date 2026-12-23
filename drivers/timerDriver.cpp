@@ -6,6 +6,7 @@
 
 #include "timerDriver.h"
 #include "hwRegs.h"
+#include "interrupts.h"
 
 #define TIMG_TICK_DIVIDER (APB_CLK_FREQ_HZ / 1000000u)  /* 1 count = 1 us */
 
@@ -59,18 +60,18 @@ static void startTick(u32 base, u32 intMapReg, u32 periodMicroseconds) {
     /* Map the interrupt to CPU line 1 */
     writeReg32(intMapReg, CPU_INTERRUPT_LINE_TIMER_TICK);
 
-    /* Enable the level 1 interrupt */
-    u32 currentIntEnable;
-    __asm__ volatile("rsr.intenable %0" : "=r"(currentIntEnable));
-    currentIntEnable |= (1u << 1);
-    __asm__ volatile("wsr.intenable %0; rsync" :: "r"(currentIntEnable));
+    Interrupts::enable(CPU_INTERRUPT_LINE_OTHER_CORE);
+    Interrupts::enable(CPU_INTERRUPT_LINE_SOFTWARE);
+    Interrupts::enable(CPU_INTERRUPT_LINE_TIMER_TICK);
 }
 
 void TimerDriver::initPeriodicTick(u32 periodMicroseconds) {
+    writeReg32(DPORT_PRO_CPU_INTR_FROM_CPU_0_MAP_REG, CPU_INTERRUPT_LINE_OTHER_CORE);
     startTick(DR_REG_TIMG0_BASE, DPORT_PRO_TG_T0_LEVEL_INT_MAP_REG, periodMicroseconds);
 }
 
 void TimerDriver::initPeriodicTickAppCpu(u32 periodMicroseconds) {
+    writeReg32(DPORT_APP_CPU_INTR_FROM_CPU_1_MAP_REG, CPU_INTERRUPT_LINE_OTHER_CORE);
     startTick(DR_REG_TIMG1_BASE, DPORT_APP_TG1_T0_LEVEL_INT_MAP_REG, periodMicroseconds);
 }
 

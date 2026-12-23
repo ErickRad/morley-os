@@ -99,6 +99,10 @@ _bootStart:
     s32i a2, a3, 0
     memw
 
+    rsr.prid a3
+    extui a3, a3, 13, 1
+    bnez a3, _core1Entry
+
 _core0Entry:
     l32r a1, litCore0StackTop
     j _sharedInit
@@ -396,6 +400,29 @@ _level1InterruptHandler:
     ssi f14, a0, 156
     ssi f15, a0, 160
 
+    /* a task inside the radio library (PS.WOE=1) also has registers in the
+       other windows: touching each one makes the overflow vectors above put
+       it on the stack of the task, and rotw comes back to where it started.
+       a0-a3 always belong to the current window, so they can be used here */
+    l32i a2, a0, 68
+    extui a2, a2, 18, 1
+    beqz a2, 5f
+    movi a2, 1
+    slli a2, a2, 18
+    addi a2, a2, 3       /* WOE=1, INTLEVEL=3, EXCM=0 */
+    wsr.ps a2
+    rsync
+    and a12, a12, a12
+    rotw 3
+    and a12, a12, a12
+    rotw 3
+    and a12, a12, a12
+    rotw 3
+    and a12, a12, a12
+    rotw 3
+    and a12, a12, a12
+    rotw 4
+5:
     /* INTLEVEL=3, EXCM=0: with EXCM=1 the hardware loops GCC generates
        in the C code would not jump back to their start */
     movi a2, 3
@@ -403,6 +430,7 @@ _level1InterruptHandler:
     rsync
 
     mov a2, a0           /* CALL0 ABI: first argument in a2 */
+    addi a1, a1, -32     /* the 16 bytes below the stack pointer hold registers of the windowed code */
     call0 interruptDispatchLevel1
 
     rsr.prid a0
@@ -487,14 +515,30 @@ _level1InterruptHandler:
 
 /**
  * @brief Calls a function built for the windowed ABI, with interrupts blocked on this core.
- *
- * Interrupts stay blocked because the kernel saves only 16 registers per thread.
  * @param function a2
  * @param argument a3
  * @return a2: value returned by the function
  * @author Érick Radmann
  */
 windowedCallAsm:
+    movi a4, 5
+    j _windowedCall
+
+    .align 4
+    .global windowedRunAsm
+    .type windowedRunAsm, @function
+
+/**
+ * @brief Calls a function built for the windowed ABI, which can be interrupted and wait for semaphores.
+ * @param function a2
+ * @param argument a3
+ * @return a2: value returned by the function
+ * @author Érick Radmann
+ */
+windowedRunAsm:
+    movi a4, 0
+
+_windowedCall:           /* a4 = INTLEVEL during the function */
     addi a1, a1, -64
     s32i a0, a1, 32
     s32i a12, a1, 36
@@ -513,7 +557,8 @@ windowedCallAsm:
     sll a9, a9
     wsr.windowstart a9
     rsync
-    movi a8, 0x40025     /* PS: WOE=1, UM=1, INTLEVEL=5 */
+    movi a8, 0x40020     /* PS: WOE=1, UM=1 */
+    or a8, a8, a4
     wsr.ps a8
     rsync
 
@@ -529,6 +574,28 @@ windowedCallAsm:
     l32i a14, a1, 44
     l32i a15, a1, 48
     addi a1, a1, 64
+    ret
+
+    .align 4
+    .global windowedCallOnStackAsm
+    .type windowedCallOnStackAsm, @function
+
+/**
+ * @brief Same as windowedCallAsm, using another stack: for interrupts, which may find a thread with a small one.
+ * @param function a2
+ * @param argument a3
+ * @param stackTop a4, multiple of 16
+ * @return a2: value returned by the function
+ * @author Érick Radmann
+ */
+windowedCallOnStackAsm:
+    addi a4, a4, -32
+    s32i a0, a4, 0
+    s32i a1, a4, 4
+    mov a1, a4
+    call0 windowedCallAsm
+    l32i a0, a1, 0
+    l32i a1, a1, 4
     ret
 
     .align 4

@@ -22,6 +22,28 @@ extern "C" {
      */
     void kernelHeapInit(u8* heapStart, u32 heapSize);
     /**
+     * @brief Memory that some hardware needs at a fixed address.
+     * @author Érick Radmann
+     */
+    struct HeapPlace {
+        u32 start;
+        u32 end;
+    };
+    /**
+     * @brief Tells which places kernelHeapAlloc should use only when there is no other room.
+     * @param places list in order of address, which must remain valid
+     * @param count places in the list
+     * @author Érick Radmann
+     */
+    void kernelHeapAvoid(const HeapPlace* places, u32 count);
+    /**
+     * @brief Allocates one exact place.
+     * @param place addresses, multiples of 4
+     * @return false if any part of it is in use
+     * @author Érick Radmann
+     */
+    bool kernelHeapTake(const HeapPlace* place);
+    /**
      * @brief Allocates memory.
      * @param size size in bytes
      * @param alignment power-of-2 alignment; 0 uses 4
@@ -29,6 +51,13 @@ extern "C" {
      * @author Érick Radmann
      */
     u8*  kernelHeapAlloc(u32 size, u32 alignment);
+    /**
+     * @brief Allocates memory that may be in the places of kernelHeapAvoid, which leaves larger pieces for the others.
+     * @param size size in bytes; the caller must free it before the hardware needs the place
+     * @return pointer, or nullptr if there is no room anywhere
+     * @author Érick Radmann
+     */
+    u8*  kernelHeapBorrow(u32 size);
     /**
      * @brief Changes the size of a block without moving it.
      * @param ptr pointer returned by kernelHeapAlloc with alignment 4

@@ -14,6 +14,9 @@
 #define listenTo hardwareListenTo
 #define receive hardwareReceive
 #define transmit hardwareTransmit
+#define wait hardwareWait
+#define wake hardwareWake
+#define stop hardwareStop
 #include "../../net/wifi.cpp"
 #undef start
 #undef ownAddress
@@ -21,6 +24,9 @@
 #undef listenTo
 #undef receive
 #undef transmit
+#undef wait
+#undef wake
+#undef stop
 
 /** Same class, with the names Station uses. */
 struct Radio {
@@ -30,6 +36,8 @@ struct Radio {
     static void listenTo(const u8*) asm("_ZN4Wifi8listenToEPKh");
     static bool receive(Wifi::FrameFn) asm("_ZN4Wifi7receiveEPFvPhjaE");
     static bool transmit(u8*, u32) asm("_ZN4Wifi8transmitEPhj");
+    static void wait(u32) asm("_ZN4Wifi4waitEj");
+    static void wake() asm("_ZN4Wifi4wakeEv");
 };
 
 #include "dns.h"
@@ -53,6 +61,16 @@ const char* Radio::start() { return nullptr; }
 void Radio::ownAddress(u8* address) { memcpy(address, "\x24\x6f\x28\x01\x02\x03", 6); }
 void Radio::tune(u32 c) { channel = c; }
 void Radio::listenTo(const u8*) {}
+void Radio::wait(u32) { Scheduler::sleepTicks(1); }
+void Radio::wake() {}
+/* only the real radio uses these */
+bool Semaphore::take(u32) { return false; }
+void Semaphore::give() {}
+void Interrupts::enable(u32) {}
+void Interrupts::disable(u32) {}
+const char* RadioModule::load(User) { return nullptr; }
+void RadioModule::release() {}
+void Interrupts::attach(u32, InterruptHandler, void*) {}
 
 bool Radio::receive(Wifi::FrameFn handler) {
     u8 message[2048];
@@ -82,13 +100,13 @@ extern "C" u32 disableIrqReturnState() { return 0; }
 extern "C" void restoreIrqState(u32) {}
 extern "C" void spinlockAcquireAsm(volatile u32*) {}
 extern "C" void spinlockReleaseAsm(volatile u32*) {}
-void FlashDriver::read(u32, u8*, u32) {}
 u32 ClockDriver::micros() {
     timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
     return (u32)(t.tv_sec * 1000000 + t.tv_nsec / 1000);
 }
 u8* kernelHeapAlloc(u32 size, u32) { return (u8*)malloc(size); }
+u8* kernelHeapBorrow(u32 size) { return (u8*)malloc(size); }
 bool kernelHeapResize(u8*, u32) { return false; }
 void kernelHeapFree(u8* p) { free(p); }
 
@@ -103,7 +121,7 @@ void Scheduler::sleepTicks(u32 ticks) {
     pthread_mutex_lock(&core);
 }
 void Scheduler::yield() { sleepTicks(1); }
-s32 Scheduler::createThread(const char*, ThreadEntryFunc entry, void*, u32, u32, u32, bool) {
+s32 Scheduler::createThread(const char*, ThreadEntryFunc entry, void*, u32, u32, u32, bool, bool) {
     pthread_t thread;
     pthread_create(&thread, nullptr, [](void* f) -> void* {
         pthread_mutex_lock(&core);
@@ -197,19 +215,44 @@ static void runClient(const char* line) {
         if (problem != nullptr) printf("name: %s\n", problem);
         else printf("name: %08x\n", address);
     } else if (sscanf(line, "%3s %x %u %u", name, &address, &a, &b) >= 3) {
-        while (!Ip::dial(address, a)) Scheduler::yield();
-        while (Ip::dialState() == Ip::Dial::Waiting) Scheduler::yield();
+        Connection* link;
+        while ((link = Ip::dial(address, a)) == nullptr) Scheduler::yield();
+        while (Ip::dialState(link) == Ip::Dial::Waiting) Scheduler::yield();
         u32 count = 0, sum = 0;
-        for (u32 left = b; left > 0 && Ip::isOpen(); left -= left < sizeof(data) ? left : sizeof(data)) {
-            Ip::write(data, left < sizeof(data) ? left : sizeof(data));
+        for (u32 left = b; left > 0 && Ip::isOpen(link); left -= left < sizeof(data) ? left : sizeof(data)) {
+            Ip::write(link, data, left < sizeof(data) ? left : sizeof(data));
         }
-        while (name[0] == 'g' && Ip::isOpen()) {
+        while (name[0] == 'g' && Ip::isOpen(link)) {
             char c;
-            if (!Ip::read(&c)) Scheduler::yield();
+            if (!Ip::read(link, &c)) Scheduler::yield();
             else sum = sum * 31 + (u8)c, count++;
         }
-        Ip::close();
-        printf("%s: %s, %u bytes, sum %u\n", name, dials[(u32)Ip::dialState()], count, sum);
+        Ip::Dial result = Ip::dialState(link);
+        Ip::close(link);
+        printf("%s: %s, %u bytes, sum %u\n", name, dials[(u32)result], count, sum);
+    } else if (sscanf(line, "both %x %u %u", &address, &a, &b) == 3) { /* two pages at the same time, and no room for a third */
+        Connection* links[2];
+        u32 count[2] = {}, sum[2] = {};
+        for (u32 i = 0; i < 2; i++) {
+            while ((links[i] = Ip::dial(address, i == 0 ? a : b)) == nullptr) Scheduler::yield();
+        }
+        bool third = Ip::dial(address, a) != nullptr;
+        for (Connection* l : links) {
+            while (Ip::dialState(l) == Ip::Dial::Waiting) Scheduler::yield();
+        }
+        while (Ip::isOpen(links[0]) || Ip::isOpen(links[1])) {
+            bool any = false;
+            for (u32 i = 0; i < 2; i++) {
+                char c;
+                if (!Ip::read(links[i], &c)) continue;
+                sum[i] = sum[i] * 31 + (u8)c;
+                count[i]++;
+                any = true;
+            }
+            if (!any) Scheduler::yield();
+        }
+        for (Connection* l : links) Ip::close(l);
+        printf("both: %u bytes, sum %u, %u bytes, sum %u, third %s\n", count[0], sum[0], count[1], sum[1], third ? "open" : "refused");
     } else if (sscanf(line, "fuzz %u", &a) == 1) { /* damaged DNS answers: the address sanitizer watches */
         static const u8 good[] = "\x12\x34\x81\x80\0\1\0\2\0\0\0\0\3www\1a\0\0\1\0\1\xC0\x0C\0\5\0\1\0\0\0\1\0\4\1b\xC0\x10"
                                  "\xC0\x0C\0\1\0\1\0\0\0\1\0\4\1\2\3\4";
@@ -227,6 +270,15 @@ static void runClient(const char* line) {
     }
 }
 
+static Connection* served; /* client being served */
+
+/**
+ * @brief Runs the network code of Morley against the software access point of netTests.py.
+ * @param argc number of arguments
+ * @param argv 1: descriptor of the radio, 3: network password, may be empty; the others choose the test
+ * @return 0, or the error of the test
+ * @author Érick Radmann
+ */
 int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IOLBF, 0);
     pthread_mutex_lock(&core);
@@ -249,7 +301,9 @@ int main(int argc, char** argv) {
     const char* problem = Station::join(argv[2], secured ? key : nullptr, argc > 5);
     if (problem != nullptr) printf("problem: %s\n", problem);
 
-    static const SshServer::Transport network = { Ip::read, Ip::write, Ip::isOpen };
+    static const SshServer::Transport network = { [](char* c) { return Ip::read(served, c); },
+                                                  [](const u8* data, u32 n) { Ip::write(served, data, n); },
+                                                  [] { return Ip::isOpen(served); } };
     Station::State last = Station::State::Off;
     for (;;) {
         if (Station::state() != last) {
@@ -261,7 +315,7 @@ int main(int argc, char** argv) {
             for (char* line = strtok(script, "\n"); line != nullptr; line = strtok(nullptr, "\n")) runClient(line);
             client = false;
         }
-        if (!Ip::accept()) {
+        if ((served = Ip::accept()) == nullptr) {
             Scheduler::yield();
             continue;
         }
@@ -269,14 +323,14 @@ int main(int argc, char** argv) {
             problem = SshServer::serve(session, &network);
             printf("served: %s\n", problem == nullptr ? "ok" : problem);
         } else {
-            while (Ip::isOpen()) {
+            while (Ip::isOpen(served)) {
                 u8 block[700];
                 u32 n = 0;
-                while (n < sizeof(block) && Ip::read((char*)&block[n])) n++;
-                if (n > 0) Ip::write(block, n);
+                while (n < sizeof(block) && Ip::read(served, (char*)&block[n])) n++;
+                if (n > 0) Ip::write(served, block, n);
                 else Scheduler::yield();
             }
         }
-        Ip::close();
+        Ip::close(served);
     }
 }

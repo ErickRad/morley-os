@@ -29,6 +29,8 @@ enum class ThreadState : u32 {
  */
 typedef void (*ThreadEntryFunc)(void* arg);
 
+class Semaphore;
+
 /**
  * @brief Thread table entry.
  * @author Érick Radmann
@@ -37,7 +39,7 @@ struct Thread {
     ThreadContext context;
     ThreadState state;
     u32 basePriority;      /* 0 (lowest) to 31 (highest), set at creation */
-    u32 effectivePriority;  /* rises by aging while Ready and not running */
+    u32 effectivePriority;  /* rises by aging while Ready, until its slice ends */
     u32 sleepUntilTick;
     u32 assignedCore;       /* CORE_PRO, CORE_APP, or 0xFFFFFFFF = any */
     u32 threadId;
@@ -47,14 +49,20 @@ struct Thread {
     ThreadEntryFunc entryFunc;
     void* entryArg;
     u32 timeSliceTicksLeft;
-    u32 cpuTicks;           /* ticks spent running */
+    u32 turn;               /* among equal priorities the lowest runs first */
+    u32 cpuTicks;           /* time spent running, in ticks */
+    u32 cpuCycles;          /* the part that does not make a whole tick yet */
+    Semaphore* waitingOn;   /* while Blocked */
+    bool waitsForever;
+    bool granted;           /* the wait ended with the semaphore, not with the time limit */
     bool critical;          /* idle/shell: kill refused */
+    bool usesFlash;         /* its code is in flash: stopped while the flash is written */
 };
 
-/* Anti-starvation policy: on every tick in which a READY thread does not run,
- * its effectivePriority rises by AGING_STEP up to a ceiling, so it will
- * eventually be chosen even with high priority threads always
- * busy. When it runs, effectivePriority returns to basePriority. */
+/* Anti-starvation policy: every 10 ticks, the effectivePriority of the READY
+ * threads that do not run rises by AGING_STEP up to a ceiling, so each one is
+ * eventually chosen even with high priority threads always busy. It returns to
+ * basePriority when the thread stops or uses its whole time slice. */
 #define SCHEDULER_AGING_STEP 1
 #define SCHEDULER_MAX_PRIORITY 31
 #define SCHEDULER_DEFAULT_TIMESLICE_TICKS 10
@@ -83,12 +91,20 @@ public:
      * @param stackSize stack size in bytes
      * @param pinnedCore CORE_PRO, CORE_APP or SCHEDULER_ANY_CORE
      * @param critical true forbids kill and renice
+     * @param usesFlash true if its code is in flash and it may run while the shell writes files; only for CORE_PRO
      * @return thread id, or -1 without a free slot or memory
      * @author Érick Radmann
      */
     static s32 createThread(const char* name, ThreadEntryFunc entry, void* arg,
                              u32 priority, u32 stackSize, u32 pinnedCore,
-                             bool critical = false);
+                             bool critical = false, bool usesFlash = false);
+
+    /**
+     * @brief Stops the threads created with usesFlash, because the flash cannot be read while it is written.
+     * @param busy true before writing, false after
+     * @author Érick Radmann
+     */
+    static void setFlashBusy(bool busy);
 
     /**
      * @brief Hands the current core to the scheduler; never returns.
@@ -99,19 +115,22 @@ public:
     static ATTR_NORETURN void startSchedulingOnThisCore();
 
     /**
-     * @brief Counts the tick and switches threads when needed.
-     *
-     * called from the timer tick handler (interruptDispatchLevel1)
+     * @brief Counts one tick.
+     * @param coreId core: CORE_PRO (0) or CORE_APP (1)
+     * @author Érick Radmann
+     */
+    static void onTimerTickFromIsr(u32 coreId);
+
+    /**
+     * @brief Chooses who runs next; called at the end of every interrupt.
      * @param interruptedCtx interrupted context, replaced on a switch
      * @param coreId core: CORE_PRO (0) or CORE_APP (1)
      * @author Érick Radmann
      */
-    static void onTimerTickFromIsr(ThreadContext* interruptedCtx, u32 coreId);
+    static void switchFromIsr(ThreadContext* interruptedCtx, u32 coreId);
 
     /**
-     * @brief Gives up the CPU until the next tick.
-     *
-     * Cooperative API, called by the thread itself
+     * @brief Gives up the CPU until the next tick; another thread runs at once.
      * @author Érick Radmann
      */
     static void yield();
@@ -160,10 +179,11 @@ public:
     /**
      * @brief Ends a thread.
      * @param threadId thread id
+     * @param force true to end even a critical thread
      * @return Ok, NotFound or Critical
      * @author Érick Radmann
      */
-    static Result killThread(u32 threadId);
+    static Result killThread(u32 threadId, bool force = false);
     /**
      * @brief Changes the base priority of a thread.
      * @param threadId thread id
@@ -174,6 +194,14 @@ public:
     static Result setPriority(u32 threadId, u32 priority);
 
     /**
+     * @brief Measures the part of a stack that was never used.
+     * @param t thread, or a copy made by snapshotThread
+     * @return bytes
+     * @author Érick Radmann
+     */
+    static u32 unusedStack(const Thread& t);
+
+    /**
      * @brief Collects finished threads.
      *
      * frees the stack and slot of finished threads
@@ -182,6 +210,7 @@ public:
     static void reapZombies();
 
 private:
+    friend class Semaphore;
     /**
      * @brief Same as reapZombies, with the lock already held.
      * @author Érick Radmann
@@ -202,16 +231,16 @@ private:
      */
     static Thread* selectNextReadyThread(u32 coreId);
     /**
-     * @brief Raises the effective priority of waiting threads.
+     * @brief Makes the core of a thread that became ready choose again at once.
+     * @param t thread
      * @author Érick Radmann
      */
-    static void applyAgingToAllReady();
+    static void wakeCoreOf(const Thread& t);
 
     static Thread threadTable[MAX_THREADS];
     static Spinlock schedulerLock;
     static volatile u32 globalTickCount;
     static u32 currentThreadIndex[NUM_CORES];
-    static bool schedulerStarted[NUM_CORES];
 };
 
 /**

@@ -13,7 +13,11 @@ the kernel runs them from there.
   `cpu_start.c`).
 - **Preemptive multithreaded scheduler with anti-starvation**: fixed priorities
   plus *aging* (a ready thread that does not run gains effective priority until
-  it is chosen). See `kernel/scheduler.cpp`.
+  it is chosen). A thread that receives what it waits for runs at once, on either
+  core, without waiting for the next tick. See `kernel/scheduler.cpp`.
+- **Semaphores and mutexes** that wait without using the processor
+  (`include/semaphore.h`, `include/mutex.h`) and interrupts for the drivers
+  (`include/interrupts.h`). `selftest` checks and times them.
 - **Context switching under the CALL0 ABI**, which avoids the complexity of
   Xtensa's sliding register windows. See `boot/bootAsm.S`.
 - **Spinlock and TicketLock** (`include/spinlock.h`) built on Xtensa's native
@@ -44,7 +48,9 @@ the kernel runs them from there.
   kernel have their own patterns. `led` lists them; `led off` frees the pin.
 - **Wi-Fi client**: scans, joins open and WPA2 networks, gets an address by DHCP,
   looks up names, pings, downloads and serves SSH, with Morley's own WPA2, IP and TCP code (see below).
-- **SSH server** on the chip itself, over Wi-Fi or the serial port (see below).
+- **Bluetooth Low Energy**: SSH without a network or cable, and a scan of the devices
+  around (see below).
+- **SSH server** on the chip itself, over Wi-Fi, Bluetooth or the serial port (see below).
 - Timer driver (Timer Groups 0 and 1) that generates the scheduler tick on each
   core.
 
@@ -67,7 +73,7 @@ This produces:
 - `build/out/kernel.map` - memory and symbol map
 
 The code builds without warnings under `-Wall -Wextra`. Kernel code goes to IRAM
-(`0x40080000` onwards), data and heap to DRAM (`0x3FFB0000` onwards), and the programs
+(`0x40080000` onwards), heap and data to DRAM (`0x3FFAFFF0` onwards), and the programs
 are seen at `0x400D0000` (code) and `0x3F400000` (constants).
 
 | Flash      | Size   | Contents                              |
@@ -76,11 +82,12 @@ are seen at `0x400D0000` (code) and `0x3F400000` (constants).
 | `0x040000` | 1.7 MB | programs, run from flash              |
 | `0x200000` | 256 KB | files saved by `sync`, two copies     |
 | `0x240000` | 384 KB | language model                        |
-| `0x2A0000` | 128 KB | radio module                          |
+| `0x2A0000` | 128 KB | Wi-Fi module                          |
+| `0x2C0000` | 256 KB | Bluetooth module, partly run from flash |
 
 A new command is a function in one of the `shell/` files, a line in
-`include/commands.h` and another in the table of `shell/shell.cpp`. Only the shell
-thread can run code from flash: tasks for both cores belong in `kernel/`.
+`include/commands.h` and another in the table of `shell/shell.cpp`. Only core 0 can
+run code from flash: tasks for core 1 belong in `kernel/`.
 
 ## Running on the board
 
@@ -119,9 +126,9 @@ replaces the bootloader of any project already on the board.**
 | Files      | `ls tree find cd pwd mkdir rmdir touch rm cp mv stat file du df chmod chown basename dirname realpath sync` |
 | Text       | `cat less more nano head tail grep sed sort uniq cut tr nl rev tac wc tee cmp diff hexdump base64 cksum sha256sum write append echo seq` |
 | Users      | `sudo su whoami id who` |
-| Tasks      | `ps top kill pkill pgrep renice run sh time watch xargs sleep test true false` |
+| Tasks      | `selftest ps top kill pkill pgrep renice run sh time watch xargs sleep test true false` |
 | Hardware   | `gpio blink led adc pwm i2cdetect i2cget i2cset sensors lshw lscpu nproc arch lsblk mount free peek poke random` |
-| Network    | `wifi ping traceroute host nslookup wget curl nc ntpdate ifconfig ip route arp netstat ss hostname sshd` |
+| Network    | `wifi bluetooth ping traceroute host nslookup wget curl nc ntpdate ifconfig ip route arp netstat ss hostname sshd` |
 | System     | `ai date uptime uname dmesg logger history help man which clear exit reboot poweroff halt panic` |
 
 ```
@@ -159,8 +166,8 @@ ai -t 80 -s 7 One day            # temperature 0.80, seed 7
 The model is stories260K by Andrej Karpathy
 ([tinyllamas](https://huggingface.co/karpathy/tinyllamas), MIT licence),
 converted to 8 bits by `tools/convert-model.py`. It has 260 thousand parameters
-and writes short children's stories in English at about 14 tokens per
-second with Wi-Fi connected, and 15 to 18 without it. **It is not an assistant**: it does not answer questions. The weights are
+and writes short children's stories in English at about 18 tokens per
+second, also with Wi-Fi connected. **It is not an assistant**: it does not answer questions. The weights are
 read from flash for every token, because they do not fit in RAM.
 
 ## Wi-Fi
@@ -198,6 +205,40 @@ wifi leave            # disconnects and forgets the network
   and the TCP/IP of Linux, with lost, forged and corrupted frames. It needs no
   board and no root.
 
+## Bluetooth
+
+```bash
+make flash-bluetooth   # once: builds the Bluetooth module and writes it to flash at 0x2C0000
+```
+
+```
+bluetooth on           # announces the board as "morley"; the Wi-Fi goes off
+bluetooth scan         # devices around, with signal and name; it only listens
+bluetooth status
+bluetooth off          # the Wi-Fi comes back by itself in about 6 seconds
+```
+
+Then, on a Linux PC with Bluetooth (needs `python3-dbus` and `python3-gi`) and with
+your key already installed (see SSH):
+
+```bash
+ssh -o ProxyCommand="tools/morley-ssh.py --bluetooth" root@morley
+```
+
+- **Wi-Fi and Bluetooth do not work at the same time**: they share one antenna and
+  the memory is not enough for both. After a reboot the Bluetooth is off.
+- Connecting takes about 1.3 seconds and files come at about 40 KB/s. One PC at a time.
+- **The Bluetooth link has no password of its own.** Only SSH answers on it, with the
+  same keys and encryption as over Wi-Fi. Someone near the board can still connect
+  without logging in and keep the console waiting; Ctrl+C on the console ends that.
+- **Not supported**: classic Bluetooth (audio, keyboards), pairing, and using other
+  devices, such as sensors, from the board.
+- The lower half (radio and timing) is Espressif's closed controller
+  (`libbtdm_app`, Apache-2.0), built as a separate module (`radio/bluetoothModule.c`).
+  The upper half (HCI, L2CAP, ATT and GATT with the Nordic UART service) is Morley's own
+  code in `net/bluetooth.cpp`. `test/bluetoothTest.cpp` gives it 400,000 malformed
+  packets on the PC.
+
 ## SSH
 
 The SSH server runs on the ESP32. Install your key once, through the USB port,
@@ -220,14 +261,15 @@ tools/morley-ssh.py --listen 0.0.0.0:2222                      # accept the netw
 
 - Algorithms: curve25519-sha256, ssh-ed25519 and chacha20-poly1305, with strict
   kex. Public key login only, user `root`, one session at a time (a
-  second client waits for its turn).
+  second client waits for its turn). Inside a session, `wget`, `curl` and `nc` open
+  their own connections; there may be 3 at a time in all.
 - The primitives come from [Monocypher](https://monocypher.org) 4.0.2
   (`third_party/`). The protocol was written for this project and **has not been
   externally audited**: do not expose it to the internet.
 - `--setup` sends a random seed, because with the radio off the chip's generator
   has no guaranteed entropy. The seed is replaced in flash before the first
   connection of each boot.
-- **The serial console waits while a Wi-Fi session is open**, because they share the
+- **The serial console waits while a Wi-Fi or Bluetooth session is open**, because they share the
   same shell. Any key shows a notice, and Ctrl+C ends the session. Anyone on the
   same network can also keep it waiting by connecting without logging in.
 - The server key and the seed are stored **unencrypted** in flash, and the serial
@@ -241,17 +283,17 @@ tools/morley-ssh.py --listen 0.0.0.0:2222                      # accept the netw
 Tested on a DevKit V1 (ESP32-D0WD-V3 rev 3.1) at 240 MHz: boot, UART shell,
 1000 Hz tick and preemptive threads on both cores (TG0 on core 0, TG1 on core 1),
 GPIO, analog inputs, PWM, booting from flash, programs and files in flash, SSH, the
-language model, Wi-Fi and access to the Internet. I2C was tested against a simulated
+language model, Wi-Fi, access to the Internet and Bluetooth. I2C was tested against a simulated
 device and an empty bus, not yet with a real device.
 
-- `make test` runs the tests of the PC: LED patterns, I2C, heap and network.
+- `make test` runs the tests of the PC: LED patterns, I2C, heap, network and Bluetooth.
 - `make test-board` tries the commands on the board through the serial port.
 
 ## Known limitations
 
-- There is one TCP connection at a time: `wget`, `curl` and `nc` do not work inside an
-  SSH session over Wi-Fi, only on the console. There is no HTTPS and no Bluetooth.
-  The radio sends at 6 to 24 Mbit/s.
+- There is no HTTPS. The radio sends at 6 to 48 Mbit/s.
+- There is no USB: the ESP32 has no USB controller (nor xHCI). The connector of the
+  board goes to a separate chip that only converts USB to serial.
 - Permissions protect files from commands; tasks are not isolated from each other.
 - The UART baud rate uses only an integer divider (no fractional part). The error
   is negligible (below 0.3%) at common baud rates.
