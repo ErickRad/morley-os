@@ -1,6 +1,6 @@
 /**
  * @file hwRegs.h
- * @brief Enderecos e bits dos registradores do ESP32, conferidos com os headers do ESP-IDF.
+ * @brief ESP32 register addresses and bits, checked against the ESP-IDF headers.
  * @author Érick Radmann
  */
 
@@ -55,6 +55,12 @@
 #define TIMG_T0LOADLO_REG(base)   ((base) + 0x0018)
 #define TIMG_T0LOADHI_REG(base)   ((base) + 0x001C)
 #define TIMG_T0LOAD_REG(base)     ((base) + 0x0020)
+#define TIMG_T1CONFIG_REG(base)   ((base) + 0x0024)
+#define TIMG_T1LO_REG(base)       ((base) + 0x0028)
+#define TIMG_T1UPDATE_REG(base)   ((base) + 0x0030)
+#define TIMG_T1LOADLO_REG(base)   ((base) + 0x003C)
+#define TIMG_T1LOADHI_REG(base)   ((base) + 0x0040)
+#define TIMG_T1LOAD_REG(base)     ((base) + 0x0044)
 #define TIMG_INT_ENA_TIMERS_REG(base) ((base) + 0x0098)
 #define TIMG_INT_CLR_TIMERS_REG(base) ((base) + 0x00A4)
 #define TIMG_INT_ST_TIMERS_REG(base)  ((base) + 0x00A0)
@@ -66,18 +72,18 @@
 #define TIMG_T0CONFIG_ALARM_EN_BIT   (1u << 10)
 #define TIMG_T0CONFIG_DIVIDER_SHIFT  13
 
-/* Interrupt Matrix: roteia a fonte de interrupcao periferica TG0_T0_LEVEL
- * para uma das 32 linhas de interrupcao da CPU (PRO_CPU). Offset 0x13C
- * confirmado contra o ESP32 Technical Reference Manual, tabela do
+/* Interrupt Matrix: routes the peripheral interrupt source TG0_T0_LEVEL
+ * to one of the 32 CPU interrupt lines (PRO_CPU). Offset 0x13C
+ * confirmed against the ESP32 Technical Reference Manual, table of the
  * Interrupt Matrix (Peripheral Interrupt Source -> PRO_CPU Configuration
- * Register). Bits [4:0] = numero da linha de interrupcao da CPU (0-31).
+ * Register). Bits [4:0] = CPU interrupt line number (0-31).
  *
- * Usamos a linha 1 (Level 1, tipo "Level", nao reservada para nenhum
- * periferico interno do core) - mesma escolha usada por padrao pelo
- * proprio HAL da Espressif para interrupcoes de prioridade 1. NAO use
- * a linha 14: essa linha e a NMI interna do Xtensa (nao mascaravel,
- * vetor proprio, nao implementado neste kernel) - roteando o timer pra
- * ela o timer trava o chip na primeira interrupcao.
+ * We use line 1 (Level 1, "Level" type, not reserved for any internal
+ * core peripheral) - the same default choice as Espressif's own
+ * HAL for priority 1 interrupts. Do NOT use
+ * line 14: it is the internal Xtensa NMI (not maskable, with its
+ * own vector, not implemented in this kernel) - routing the timer to
+ * it hangs the chip on the first interrupt.
  */
 #define DPORT_PRO_TG_T0_LEVEL_INT_MAP_REG (DR_REG_DPORT_BASE + 0x13C)
 #define DPORT_APP_TG1_T0_LEVEL_INT_MAP_REG (DR_REG_DPORT_BASE + 0x260)
@@ -105,5 +111,6 @@
 #define RTC_CNTL_WDT_WKEY_VALUE   0x50D83AA1u
 
 #define XTAL_FREQ_HZ 40000000u
-/* a ROM deixa o chip rodando no cristal (PLL desligado), entao APB = XTAL */
-#define APB_CLK_FREQ_HZ XTAL_FREQ_HZ
+/* after ClockDriver::init(); the ROM leaves the chip on the 40 MHz crystal */
+#define CPU_FREQ_HZ 240000000u
+#define APB_CLK_FREQ_HZ 80000000u

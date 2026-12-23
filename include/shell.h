@@ -1,6 +1,6 @@
 /**
  * @file shell.h
- * @brief Shell interativo.
+ * @brief Interactive shell.
  * @author Érick Radmann
  */
 
@@ -9,24 +9,24 @@
 #include "kernelTypes.h"
 
 /**
- * @brief Shell com comandos no estilo Unix.
+ * @brief Shell with Unix-style commands.
  * @author Érick Radmann
  */
 class Shell {
 public:
     /**
-     * @brief Prepara os diretorios e arquivos iniciais.
+     * @brief Prepares the initial directories and files.
      *
-     * cria a arvore de diretorios (/bin /dev /etc /home /proc /tmp /var)
+     * creates the directory tree (/bin /dev /etc /home /proc /tmp /var)
      * @author Érick Radmann
      */
     static void init();
 
     /**
-     * @brief Le e executa linhas para sempre.
+     * @brief Reads and runs lines forever.
      *
-     * funcao de entrada de thread (loop infinito)
-     * @param arg nao usado
+     * thread entry function (infinite loop)
+     * @param arg unused
      * @author Érick Radmann
      */
     static void runLoop(void* arg);

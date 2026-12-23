@@ -1,6 +1,6 @@
 /**
  * @file flashDriver.h
- * @brief Acesso direto a flash SPI.
+ * @brief Direct access to the SPI flash.
  * @author Érick Radmann
  */
 
@@ -9,10 +9,10 @@
 #include "kernelTypes.h"
 
 /**
- * @brief Leitura, escrita e apagamento da flash pelo controlador SPI1.
+ * @brief Reads, writes and erases the flash through the SPI1 controller.
  * 
- * Seguro porque o kernel roda todo da RAM: nada le a flash pelo cache.
- * Usar de uma unica thread.
+ * Safe because the whole kernel runs from RAM: nothing reads the flash through the cache.
+ * Use from a single thread.
  * @author Érick Radmann
  */
 class FlashDriver {
@@ -20,35 +20,42 @@ public:
     static constexpr u32 SECTOR_SIZE = 4096;
 
     /**
-     * @brief Configura o SPI1 e identifica o chip.
-     * @return false se a flash nao responder
+     * @brief Configures SPI1 and identifies the chip.
+     * @return false if the flash does not answer
      * @author Érick Radmann
      */
     static bool init();
 
     /**
-     * @brief Le bytes.
-     * @param address endereco na flash
-     * @param out destino
-     * @param length quantidade de bytes
+     * @brief Chip capacity.
+     * @return size in bytes, 0 before a successful init()
+     * @author Érick Radmann
+     */
+    static u32 sizeBytes();
+
+    /**
+     * @brief Reads bytes.
+     * @param address flash address
+     * @param out destination
+     * @param length number of bytes
      * @author Érick Radmann
      */
     static void read(u32 address, u8* out, u32 length);
 
     /**
-     * @brief Apaga um setor (todos os bytes viram 0xFF).
-     * @param address endereco dentro do setor
-     * @return false se passar do tempo limite
+     * @brief Erases one sector (every byte becomes 0xFF).
+     * @param address address inside the sector
+     * @return false on timeout
      * @author Érick Radmann
      */
     static bool eraseSector(u32 address);
 
     /**
-     * @brief Grava em area ja apagada.
-     * @param address endereco na flash
-     * @param data bytes de origem
-     * @param length quantidade de bytes
-     * @return false se passar do tempo limite
+     * @brief Writes to an area that is already erased.
+     * @param address flash address
+     * @param data source bytes
+     * @param length number of bytes
+     * @return false on timeout
      * @author Érick Radmann
      */
     static bool write(u32 address, const u8* data, u32 length);

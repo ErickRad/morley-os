@@ -1,6 +1,6 @@
 /**
  * @file kernelTypes.h
- * @brief Tipos inteiros, limites do kernel e acesso a registradores.
+ * @brief Integer types, kernel limits and register access.
  * @author Érick Radmann
  */
 
@@ -31,6 +31,7 @@ typedef int64_t  s64;
 #define CORE_PRO 0
 #define CORE_APP 1
 
+#define MORLEY_VERSION "0.4"
 #define KERNEL_TICK_HZ 1000
 
 #define MAX_THREADS 32
@@ -42,9 +43,9 @@ typedef int64_t  s64;
 #define SHELL_HISTORY_MAX 16
 
 /**
- * @brief Escreve 32 bits em um registrador.
- * @param address endereco
- * @param value valor
+ * @brief Writes 32 bits to a register.
+ * @param address address
+ * @param value value
  * @author Érick Radmann
  */
 static inline void writeReg32(u32 address, u32 value) {
@@ -52,9 +53,9 @@ static inline void writeReg32(u32 address, u32 value) {
 }
 
 /**
- * @brief Le 32 bits de um registrador.
- * @param address endereco
- * @return valor lido
+ * @brief Reads 32 bits from a register.
+ * @param address address
+ * @return value read
  * @author Érick Radmann
  */
 static inline u32 readReg32(u32 address) {
@@ -62,9 +63,9 @@ static inline u32 readReg32(u32 address) {
 }
 
 /**
- * @brief Liga bits de um registrador (leitura, OR e escrita; nao e atomico).
- * @param address endereco
- * @param mask bits afetados
+ * @brief Sets register bits (read, OR and write; not atomic).
+ * @param address address
+ * @param mask affected bits
  * @author Érick Radmann
  */
 static inline void setRegBits(u32 address, u32 mask) {
@@ -72,9 +73,9 @@ static inline void setRegBits(u32 address, u32 mask) {
 }
 
 /**
- * @brief Desliga bits de um registrador (leitura, AND e escrita; nao e atomico).
- * @param address endereco
- * @param mask bits afetados
+ * @brief Clears register bits (read, AND and write; not atomic).
+ * @param address address
+ * @param mask affected bits
  * @author Érick Radmann
  */
 static inline void clearRegBits(u32 address, u32 mask) {

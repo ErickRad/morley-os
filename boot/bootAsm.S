@@ -1,6 +1,6 @@
 /**
  * @file bootAsm.S
- * @brief Boot, vetores de excecao, troca de contexto e locks (Xtensa LX6, ABI CALL0).
+ * @brief Boot, exception vectors, context switch and locks (Xtensa LX6, CALL0 ABI).
  * @author Érick Radmann
  */
 
@@ -11,7 +11,7 @@
 .type _resetVector, @function
 
 /**
- * @brief Primeira instrucao do kernel nos dois nucleos.
+ * @brief First kernel instruction on both cores.
  * @author Érick Radmann
  */
 _resetVector:
@@ -121,6 +121,10 @@ _sharedInit:
     wsr.vecbase a0
     rsync
 
+    movi a0, 1           /* coprocessor 0: FPU on, for every thread */
+    wsr.cpenable a0
+    rsync
+
     rsr.prid a3
     extui a3, a3, 13, 1
     bnez a3, _core1Entry_Init
@@ -142,11 +146,6 @@ _core0ClearBssDone:
     l32r a2, litBssClearedFlag
     movi a3, 1
     memw
-    s32i a3, a2, 0
-    memw
-
-    movi a2, 0x3FF40000
-    movi a3, 0x58
     s32i a3, a2, 0
     memw
 
@@ -181,8 +180,8 @@ _bssClearedFlag:
 /* -------------------------------------------------------------------------- */
 /* Exception vectors                                                          */
 /*                                                                            */
-/* Offsets do ESP32 (xtensa/config/core-isa.h, XCHAL_*_VECOFS). PS.UM=0 neste */
-/* kernel, entao excecoes e IRQs de nivel 1 chegam pelo Kernel Vector (0x300). */
+/* ESP32 offsets (xtensa/config/core-isa.h, XCHAL_*_VECOFS). PS.UM=0 in this */
+/* kernel, so exceptions and level 1 IRQs arrive at the Kernel Vector (0x300). */
 /* -------------------------------------------------------------------------- */
 
     .section .iram.vectors, "ax"
@@ -194,7 +193,7 @@ _bssClearedFlag:
 _vectorsStart:
 
     .org 0x000
-    j _haltTrap          /* window vectors: PS.WOE=0, nunca usados */
+    j _haltTrap          /* window vectors: PS.WOE=0, never used */
     .org 0x180
     j _haltTrap          /* level 2 */
     .org 0x1C0
@@ -233,7 +232,7 @@ _haltTrap:
 
 
 /* -------------------------------------------------------------------------- */
-/* Level 1 interrupt handler (chamado a partir do User Exception Vector)      */
+/* Level 1 interrupt handler (reached from the exception vector)      */
 /* -------------------------------------------------------------------------- */
 
     .section .iram.text.boot, "ax"
@@ -242,15 +241,15 @@ _haltTrap:
     .type _exceptionEntry, @function
 
 /**
- * @brief Entrada comum das excecoes; separa IRQ de nivel 1 de erro real.
+ * @brief Common exception entry; separates level 1 IRQs from real errors.
  * @author Érick Radmann
  */
 _exceptionEntry:
-    /* a0 original esta em EXCSAVE1 */
+    /* the original a0 is in EXCSAVE1 */
     rsr.exccause a0
     beqi a0, 4, _level1InterruptHandler
 
-    /* excecao real: mostra causa/PC/endereco e para */
+    /* real exception: show cause/PC/address and stop */
     mov a2, a0
     rsr.epc1 a3
     rsr.excvaddr a4
@@ -264,11 +263,11 @@ _exceptionEntry:
     .type _level1InterruptHandler, @function
 
 /**
- * @brief Salva o contexto, chama interruptDispatchLevel1 e restaura o contexto escolhido.
+ * @brief Saves the context, calls interruptDispatchLevel1 and restores the chosen context.
  * @author Érick Radmann
  */
 _level1InterruptHandler:
-    /* scratch buffer do core atual */
+    /* scratch buffer of the current core */
     rsr.prid a0
     extui a0, a0, 13, 1
     bnez a0, 1f
@@ -316,14 +315,30 @@ _level1InterruptHandler:
     s32i a2, a0, 92
     rsr.acchi a2
     s32i a2, a0, 96
+    ssi f0, a0, 100
+    ssi f1, a0, 104
+    ssi f2, a0, 108
+    ssi f3, a0, 112
+    ssi f4, a0, 116
+    ssi f5, a0, 120
+    ssi f6, a0, 124
+    ssi f7, a0, 128
+    ssi f8, a0, 132
+    ssi f9, a0, 136
+    ssi f10, a0, 140
+    ssi f11, a0, 144
+    ssi f12, a0, 148
+    ssi f13, a0, 152
+    ssi f14, a0, 156
+    ssi f15, a0, 160
 
-    /* INTLEVEL=3, EXCM=0: com EXCM=1 os loops de hardware que o GCC gera
-       no codigo C nao voltariam ao inicio */
+    /* INTLEVEL=3, EXCM=0: with EXCM=1 the hardware loops GCC generates
+       in the C code would not jump back to their start */
     movi a2, 3
     wsr.ps a2
     rsync
 
-    mov a2, a0           /* CALL0 ABI: primeiro argumento em a2 */
+    mov a2, a0           /* CALL0 ABI: first argument in a2 */
     call0 interruptDispatchLevel1
 
     rsr.prid a0
@@ -337,7 +352,7 @@ _level1InterruptHandler:
     movi a0, isrScratchCore1
 
 4:
-    /* PS primeiro: EXCM=1 mascara IRQs ate o rfe */
+    /* PS first: EXCM=1 masks IRQs until the rfe */
     l32i a2, a0, 68
     wsr.ps a2
     rsync
@@ -358,6 +373,22 @@ _level1InterruptHandler:
     wsr.acclo a2
     l32i a2, a0, 96
     wsr.acchi a2
+    lsi f0, a0, 100
+    lsi f1, a0, 104
+    lsi f2, a0, 108
+    lsi f3, a0, 112
+    lsi f4, a0, 116
+    lsi f5, a0, 120
+    lsi f6, a0, 124
+    lsi f7, a0, 128
+    lsi f8, a0, 132
+    lsi f9, a0, 136
+    lsi f10, a0, 140
+    lsi f11, a0, 144
+    lsi f12, a0, 148
+    lsi f13, a0, 152
+    lsi f14, a0, 156
+    lsi f15, a0, 160
     isync
 
     l32i a1, a0, 4
@@ -391,7 +422,7 @@ _level1InterruptHandler:
     .type contextSwitchAsm, @function
 
 /**
- * @brief Troca cooperativa de contexto (sem uso hoje).
+ * @brief Cooperative context switch (unused today).
  * @param saveTo a2
  * @param restoreFrom a3
  * @author Érick Radmann
@@ -466,7 +497,7 @@ contextSwitchAsm:
     .type spinlockAcquireAsm, @function
 
 /**
- * @brief Adquire um lock por espera ativa.
+ * @brief Acquires a lock by busy waiting.
  * @param lock a2
  * @author Érick Radmann
  */
@@ -488,9 +519,9 @@ _spinRetry:
     .type spinlockTryAcquireAsm, @function
 
 /**
- * @brief Tenta adquirir um lock uma vez.
+ * @brief Tries to acquire a lock once.
  * @param lock a2
- * @return a2: 1 se conseguiu, 0 se nao
+ * @return a2: 1 if acquired, 0 if not
  * @author Érick Radmann
  */
 spinlockTryAcquireAsm:
@@ -516,7 +547,7 @@ _tryFailed:
     .type spinlockReleaseAsm, @function
 
 /**
- * @brief Libera um lock.
+ * @brief Releases a lock.
  * @param lock a2
  * @author Érick Radmann
  */
@@ -537,11 +568,11 @@ spinlockReleaseAsm:
     .type casWordAsm, @function
 
 /**
- * @brief Compara e troca, de forma atomica.
+ * @brief Atomic compare and swap.
  * @param addr a2
  * @param expected a3
  * @param desired a4
- * @return a2: 1 se trocou, 0 se nao
+ * @return a2: 1 if swapped, 0 if not
  * @author Érick Radmann
  */
 casWordAsm:
@@ -569,13 +600,13 @@ _casSuccess:
     .type disableIrqReturnState, @function
 
 /**
- * @brief Bloqueia interrupcoes (INTLEVEL=15).
- * @return a2: PS anterior
+ * @brief Blocks interrupts (INTLEVEL=15).
+ * @return a2: previous PS
  * @author Érick Radmann
  */
 disableIrqReturnState:
-    /* salva PS (processor state) e desabilita interrupts de nivel 1-3
-       fixando INTLEVEL=15 (4 bits inferiores a 1111) */
+    /* saves PS (processor state) and disables interrupts
+       by setting INTLEVEL=15 (low 4 bits to 1111) */
     rsr.ps a2
     movi a3, 0xFFFFFFF0
     and a3, a2, a3
@@ -592,12 +623,12 @@ disableIrqReturnState:
     .type restoreIrqState, @function
 
 /**
- * @brief Restaura PS.
+ * @brief Restores PS.
  * @param psState a2
  * @author Érick Radmann
  */
 restoreIrqState:
-    /* restaura PS a partir de a2 */
+    /* restores PS from a2 */
     wsr.ps a2
     rsync
     ret
@@ -609,7 +640,7 @@ restoreIrqState:
     .type threadTrampolineAsm, @function
 
 /**
- * @brief Chama a funcao da thread e a encerra se ela retornar.
+ * @brief Calls the thread function and ends the thread if it returns.
  * @param entry a2
  * @param arg a3
  * @author Érick Radmann

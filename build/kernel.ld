@@ -4,6 +4,8 @@ MEMORY
 {
     iram_seg (RWX) : ORIGIN = 0x40080000, LENGTH = 0x20000
     dram_seg (RW)  : ORIGIN = 0x3FFB0000, LENGTH = 0x30000
+    /* the ROM uses the start of this bank, and more of it only while booting */
+    dram2_seg (RW) : ORIGIN = 0x3FFE4400, LENGTH = 0x1BC00
 }
 
 SECTIONS
@@ -14,6 +16,7 @@ SECTIONS
     .iram.entry :
     {
         . = ALIGN(4);
+        _iramStart = .;
         KEEP(*(.iram.entry))
         . = ALIGN(4);
     } > iram_seg
@@ -36,16 +39,16 @@ SECTIONS
     /*
      * Exception vectors.
      *
-     * ALIGN(1024): o registrador VECBASE do Xtensa tem bits baixos
-     * fixados por hardware (a contagem exata depende da config, mas
-     * 1024 e um alinhamento conservador que cobre qualquer config XEA2
-     * usada pelo ESP32 e ainda da folga de sobra para os offsets fixos
-     * 0x180/0x1C0 usados dentro da secao).
+     * ALIGN(1024): the low bits of the Xtensa VECBASE register are
+     * fixed by hardware (how many depends on the configuration, but
+     * 1024 is a conservative alignment that covers any XEA2 config
+     * used by the ESP32 and leaves plenty of room for the fixed
+     * offsets used inside the section).
      *
-     * _vectorsStart e _vectorsEnd agora sao definidos como labels
-     * dentro do proprio boot/bootAsm.S (nao mais aqui), para que o
-     * .org usado para os offsets fixos dos vetores fique relativo ao
-     * inicio real da secao sem depender de dois lugares concordarem.
+     * _vectorsStart and _vectorsEnd are defined as labels inside
+     * boot/bootAsm.S itself (not here), so that the .org used for
+     * the fixed vector offsets is relative to the real start of the
+     * section, without two places having to agree.
      */
     .iram.vectors :
     {
@@ -66,16 +69,18 @@ SECTIONS
         *(.literal .literal.* .text .text.*)
 
         . = ALIGN(4);
+        _iramEnd = .;
     } > iram_seg
 
 
     /*
-     * Read-only kernel data. Em DRAM: a IRAM so aceita acesso de 32 bits,
-     * e ler strings byte a byte de la gera LoadStoreError.
+     * Read-only kernel data. In DRAM: IRAM only accepts 32-bit access,
+     * and reading strings byte by byte from it raises LoadStoreError.
      */
     .rodata :
     {
         . = ALIGN(4);
+        _rodataStart = .;
 
         *(.rodata)
         *(.rodata.*)
@@ -105,8 +110,8 @@ SECTIONS
 
 
     /*
-     * Zero-initialized data. Inclui .bss.bootSync (flag de sincronismo
-     * core0/core1 do boot), capturada pelo wildcard *(.bss.*) abaixo.
+     * Zero-initialized data. Includes .bss.bootSync (the core 0/core 1
+     * boot sync flag), matched by the *(.bss.*) wildcard below.
      */
     .bss :
     {
@@ -162,6 +167,15 @@ SECTIONS
 
         . = ALIGN(16);
     } > dram_seg
+
+
+    /*
+     * Large buffers. Not loaded and not cleared at startup.
+     */
+    .dram2 (NOLOAD) :
+    {
+        *(.dram2)
+    } > dram2_seg
 
 
     /DISCARD/ :

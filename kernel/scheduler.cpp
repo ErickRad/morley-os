@@ -1,6 +1,6 @@
 /**
  * @file scheduler.cpp
- * @brief Implementacao do scheduler (API documentada em scheduler.h).
+ * @brief Scheduler implementation (API documented in scheduler.h).
  * @author Érick Radmann
  */
 
@@ -16,7 +16,7 @@ bool Scheduler::schedulerStarted[NUM_CORES] = { false, false };
 static u32 nextThreadIdCounter = 1;
 
 /**
- * @brief Primeiro codigo de toda thread (bootAsm.S).
+ * @brief First code of every thread (bootAsm.S).
  * @author Érick Radmann
  */
 extern "C" void threadTrampolineAsm();
@@ -46,7 +46,7 @@ s32 Scheduler::createThread(const char* name, ThreadEntryFunc entry, void* arg,
 
     Thread& t = threadTable[freeSlot];
 
-    /* aloca stack estatico a partir do heap do kernel (ver kernelHeap.h) */
+    /* allocates the stack from the kernel heap (see kernelHeap.h) */
     u8* stack = kernelHeapAlloc(stackSize, 16);
     if (stack == nullptr) {
         return -1;
@@ -55,19 +55,19 @@ s32 Scheduler::createThread(const char* name, ThreadEntryFunc entry, void* arg,
     for (u32 i = 0; i < sizeof(ThreadContext) / sizeof(u32); i++) {
         ((u32*)&t.context)[i] = 0;
     }
-    /* a1 = stack pointer inicial (topo, alinhado, com margem de 16 bytes
-       reservada conforme convencao Xtensa) */
+    /* a1 = initial stack pointer (top, aligned, with a 16-byte margin
+       reserved by the Xtensa convention) */
     u32 stackTop = (u32)(stack + stackSize);
     stackTop &= ~0xFu;
     t.context.a[1] = stackTop - 16;
-    /* a thread comeca no trampolim, que chama entryFunc(arg) e depois
-       exitCurrentThread() caso a funcao retorne */
+    /* the thread starts in the trampoline, which calls entryFunc(arg) and then
+       exitCurrentThread() if the function returns */
     t.context.pc = (u32)&threadTrampolineAsm;
-    /* convencao propria: a2 = entryFunc, a3 = arg (o trampolim le esses dois
-       registradores antes de chamar) */
+    /* our own convention: a2 = entryFunc, a3 = arg (the trampoline reads these two
+       registers before the call) */
     t.context.a[2] = (u32)entry;
     t.context.a[3] = (u32)arg;
-    t.context.ps = 0x10; /* EXCM=1 ate o rfe, que o limpa; INTLEVEL=0 */
+    t.context.ps = 0x10; /* EXCM=1 until the rfe, which clears it; INTLEVEL=0 */
 
     t.state = ThreadState::Ready;
     t.basePriority = priority > SCHEDULER_MAX_PRIORITY ? SCHEDULER_MAX_PRIORITY : priority;
@@ -97,10 +97,10 @@ u32 Scheduler::currentTick() {
     return globalTickCount;
 }
 
-/* Selecao com anti-starvation: escolhe a thread READY (elegivel para este
- * core: assignedCore == coreId OU assignedCore == SCHEDULER_ANY_CORE) com
- * MAIOR effectivePriority; empate resolvido por ordem circular (round robin)
- * a partir da ultima executada, para nao favorecer sempre o menor indice. */
+/* Selection with anti-starvation: picks the READY thread (eligible for this
+ * core: assignedCore == coreId OR assignedCore == SCHEDULER_ANY_CORE) with the
+ * HIGHEST effectivePriority; ties are broken in circular order (round robin)
+ * starting after the last one run, so the lowest index is not always favoured. */
 Thread* Scheduler::selectNextReadyThread(u32 coreId) {
     s32 bestIndex = -1;
     u32 bestPriority = 0;
@@ -130,12 +130,12 @@ Thread* Scheduler::selectNextReadyThread(u32 coreId) {
     return &threadTable[bestIndex];
 }
 
-/* Aging: toda thread Ready que NAO foi escolhida neste tick tem sua
- * effectivePriority incrementada (ate o teto). Isso garante que uma
- * thread de baixa prioridade, mesmo competindo eternamente contra
- * threads de alta prioridade sempre prontas, eventualmente alcanca
- * prioridade alta o bastante para ser escolhida - eliminando starvation
- * estrutural do scheduler puramente por prioridade fixa. */
+/* Aging: every Ready thread that was NOT chosen on this tick has its
+ * effectivePriority raised (up to the ceiling). This guarantees that a
+ * low priority thread, even competing forever against
+ * high priority threads that are always ready, eventually reaches a
+ * priority high enough to be chosen - removing the structural
+ * starvation of a purely fixed-priority scheduler. */
 void Scheduler::applyAgingToAllReady() {
     for (u32 i = 0; i < MAX_THREADS; i++) {
         Thread& t = threadTable[i];
@@ -148,7 +148,7 @@ void Scheduler::applyAgingToAllReady() {
 }
 
 void Scheduler::onTimerTickFromIsr(ThreadContext* interruptedCtx, u32 coreId) {
-    /* apenas core 0 avanca o relogio global, evitando double-count */
+    /* only core 0 advances the global clock, avoiding double counting */
     if (coreId == CORE_PRO) {
         globalTickCount++;
     }
@@ -167,9 +167,9 @@ void Scheduler::onTimerTickFromIsr(ThreadContext* interruptedCtx, u32 coreId) {
     if (current == nullptr) {
         mustSwitch = true;
     } else if (current->state != ThreadState::Running) {
-        mustSwitch = true; /* foi bloqueada/dormiu/saiu desde a ultima vez */
+        mustSwitch = true; /* it blocked, slept or exited since last time */
     } else if (current->timeSliceTicksLeft == 0) {
-        mustSwitch = true; /* fatia de tempo esgotada -> preempcao */
+        mustSwitch = true; /* time slice used up -> preemption */
     }
 
     if (!mustSwitch) {
@@ -177,20 +177,20 @@ void Scheduler::onTimerTickFromIsr(ThreadContext* interruptedCtx, u32 coreId) {
         return;
     }
 
-    /* aplica aging a todo mundo ANTES de decidir a proxima, para dar
-       chance justa as threads que esperam ha mais tempo */
+    /* ages everyone BEFORE picking the next one, to give a
+       fair chance to the threads that have waited longest */
     applyAgingToAllReady();
 
     if (current != nullptr && current->state == ThreadState::Running) {
         current->state = ThreadState::Ready;
-        current->effectivePriority = current->basePriority; /* reset ao rodar */
+        current->effectivePriority = current->basePriority; /* reset when it runs */
     }
 
     Thread* next = selectNextReadyThread(coreId);
 
     if (next == nullptr) {
-        /* nada para rodar: fica em idle-wait; contexto interrompido
-           permanece o mesmo (idle loop de _haltLoop cuida disso) */
+        /* nothing to run: stay idle; the interrupted context
+           stays the same (the idle loop in _haltLoop takes care of it) */
         currentThreadIndex[coreId] = (u32)-1;
         schedulerLock.release();
         return;
@@ -203,11 +203,11 @@ void Scheduler::onTimerTickFromIsr(ThreadContext* interruptedCtx, u32 coreId) {
     u32 nextIndex = (u32)(next - threadTable);
     currentThreadIndex[coreId] = nextIndex;
 
-    /* troca o scratch da ISR pelo contexto da nova thread; o trampolim
-       assembly restaura o que estiver la. Dentro do lock: a thread anterior ja
-       esta Ready e o outro core nao pode pega-la com contexto antigo. */
+    /* replaces the ISR scratch with the new thread's context; the assembly
+       trampoline restores whatever is there. Inside the lock: the previous thread is
+       already Ready and the other core must not take it with an old context. */
     if (current != nullptr) {
-        /* esta ISR ainda usa a stack da zumbi: so libera daqui a 2 ticks */
+        /* this ISR still uses the zombie's stack: free it only 2 ticks from now */
         if (current->state == ThreadState::Zombie) current->sleepUntilTick = globalTickCount + 2;
         copyThreadContext(&current->context, interruptedCtx);
     }
@@ -217,10 +217,10 @@ void Scheduler::onTimerTickFromIsr(ThreadContext* interruptedCtx, u32 coreId) {
 }
 
 void Scheduler::yield() {
-    /* forca fim de fatia de tempo: zera o contador e espera o proximo tick.
-       Implementacao simplificada baseada em espera ativa por 1 tick -
-       suficiente pois o timer dispara periodicamente e o handler de tick
-       fara a troca real de contexto. */
+    /* forces the end of the time slice: clears the counter and waits for the next tick.
+       Simplified implementation based on busy waiting for 1 tick -
+       enough because the timer fires periodically and the tick handler
+       does the real context switch. */
     u32 coreId;
     __asm__ volatile("rsr.prid %0; extui %0,%0,13,1" : "=r"(coreId));
     Thread* current = Scheduler::currentThreadOnCore(coreId);
@@ -232,11 +232,11 @@ void Scheduler::yield() {
 
 void Scheduler::sleepTicks(u32 ticks) {
     {
-        IrqSafeLockGuard guard(schedulerLock); /* antes do PRID: evita migrar de core */
+        IrqSafeLockGuard guard(schedulerLock); /* before reading PRID: avoids migrating to the other core */
         u32 coreId;
         __asm__ volatile("rsr.prid %0; extui %0,%0,13,1" : "=r"(coreId));
         Thread* current = currentThreadOnCore(coreId);
-        if (current != nullptr && current->state == ThreadState::Running) { /* pode ter levado kill */
+        if (current != nullptr && current->state == ThreadState::Running) { /* it may have been killed */
             current->state = ThreadState::Sleeping;
             current->sleepUntilTick = globalTickCount + ticks;
             current->timeSliceTicksLeft = 0;
@@ -248,7 +248,7 @@ void Scheduler::sleepTicks(u32 ticks) {
 
 void Scheduler::exitCurrentThread() {
     {
-        IrqSafeLockGuard guard(schedulerLock); /* antes do PRID: evita migrar de core */
+        IrqSafeLockGuard guard(schedulerLock); /* before reading PRID: avoids migrating to the other core */
         u32 coreId;
         __asm__ volatile("rsr.prid %0; extui %0,%0,13,1" : "=r"(coreId));
         Thread* current = currentThreadOnCore(coreId);
@@ -301,7 +301,7 @@ Scheduler::Result Scheduler::killThread(u32 threadId) {
     Thread* t = findThread(threadId);
     if (t == nullptr) return Result::NotFound;
     if (t->critical) return Result::Critical;
-    /* se estiver rodando no outro core, sai da CPU no proximo tick dele */
+    /* if it is running on the other core, it leaves the CPU on that core's next tick */
     t->state = ThreadState::Zombie;
     t->sleepUntilTick = globalTickCount;
     return Result::Ok;

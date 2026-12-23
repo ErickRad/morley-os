@@ -1,6 +1,6 @@
 /**
  * @file sshServer.cpp
- * @brief Implementacao do servidor SSH (API documentada em sshServer.h).
+ * @brief SSH server implementation (API documented in sshServer.h).
  * @author Érick Radmann
  */
 
@@ -14,20 +14,20 @@
 #include "uartDriver.h"
 #include "vfs.h"
 
-/* tools/morley-ssh.py depende destes dois textos */
+/* tools/morley-ssh.py depends on these two strings */
 #define READY_MARKER "\r\nMORLEY-SSH-READY\r\n"
 #define END_MARKER   "\r\nMORLEY-SSH-END\r\n"
 
-#define SERVER_VERSION "SSH-2.0-Morley_0.3"
+#define SERVER_VERSION "SSH-2.0-Morley_" MORLEY_VERSION
 #define KEX_NAMES "curve25519-sha256,curve25519-sha256@libssh.org,kex-strict-s-v00@openssh.com"
 #define HOST_KEY_NAME "ssh-ed25519"
 #define CIPHER_NAME "chacha20-poly1305@openssh.com"
 #define STRICT_CLIENT_NAME "kex-strict-c-v00@openssh.com"
 #define KEEPALIVE_NAME "keepalive@openssh.com"
 
-#define MAX_PACKET 4096u      /* campo packet_length */
-#define MAX_DATA 1024u        /* dados por mensagem de canal */
-#define WINDOW_SIZE 2048u     /* cabe no buffer de recepcao da UART */
+#define MAX_PACKET 4096u      /* packet_length field */
+#define MAX_DATA 1024u        /* data per channel message */
+#define WINDOW_SIZE 2048u     /* fits in the UART receive buffer */
 #define MAC_SIZE 16u
 #define LOGIN_TIMEOUT_MS 120000u
 #define KEX_TIMEOUT_MS 15000u
@@ -46,7 +46,7 @@ enum Message : u8 {
 };
 
 /**
- * @brief Chaves e contador de um sentido da conexao.
+ * @brief Keys and counter for one direction of the connection.
  * @author Érick Radmann
  */
 struct Direction {
@@ -57,7 +57,7 @@ struct Direction {
 };
 
 /**
- * @brief Trecho de texto recebido (sem zero final).
+ * @brief Piece of received text (without a final zero).
  * @author Érick Radmann
  */
 struct Slice {
@@ -65,9 +65,9 @@ struct Slice {
     u32 length;
 
     /**
-     * @brief Compara com um texto.
-     * @param s texto terminado em zero
-     * @return true se forem iguais
+     * @brief Compares with a string.
+     * @param s zero-terminated text
+     * @return true if they are equal
      * @author Érick Radmann
      */
     bool is(const char* s) const {
@@ -78,7 +78,7 @@ struct Slice {
 };
 
 /**
- * @brief Leitura de mensagens com verificacao de limites.
+ * @brief Bounds-checked message reader.
  * @author Érick Radmann
  */
 struct Reader {
@@ -87,8 +87,8 @@ struct Reader {
     bool ok;
 
     /**
-     * @brief Le um byte.
-     * @return valor, ou 0 se a mensagem acabou
+     * @brief Reads one byte.
+     * @return value, or 0 if the message ended
      * @author Érick Radmann
      */
     u8 byte() {
@@ -101,8 +101,8 @@ struct Reader {
     }
 
     /**
-     * @brief Le um inteiro de 32 bits.
-     * @return valor, ou 0 se a mensagem acabou
+     * @brief Reads a 32-bit integer.
+     * @return value, or 0 if the message ended
      * @author Érick Radmann
      */
     u32 word() {
@@ -112,8 +112,8 @@ struct Reader {
     }
 
     /**
-     * @brief Le um texto com tamanho.
-     * @return trecho dentro da mensagem, vazio se for invalida
+     * @brief Reads a length-prefixed string.
+     * @return piece inside the message, empty if invalid
      * @author Érick Radmann
      */
     Slice string() {
@@ -132,8 +132,8 @@ struct Reader {
 static Direction in, out;
 static u8 rx[4 + MAX_PACKET + MAC_SIZE];
 static u32 rxHave;
-static u32 rxLength;                 /* packet_length ja decifrado; 0 = ainda nao lido */
-static Reader message;               /* mensagem recebida, depois do byte de tipo */
+static u32 rxLength;                 /* packet_length already decrypted; 0 = not read yet */
+static Reader message;               /* received message, after the type byte */
 static u8 tx[4 + 1 + MAX_DATA + 512 + MAC_SIZE];
 static u32 txLength;
 
@@ -147,22 +147,22 @@ static u32 lastReceived;
 static bool keepaliveSent;
 
 static bool channelOpen;
-static bool channelClosing;          /* EOF ou CLOSE recebido */
-static bool started;                 /* pediu shell ou exec */
+static bool channelClosing;          /* EOF or CLOSE received */
+static bool started;                 /* asked for shell or exec */
 static bool hasTerminal;
 static bool hasCommand;
 static char command[SHELL_LINE_MAX];
 static u32 peerChannel, peerWindow, peerMaxData;
 static u8 input[WINDOW_SIZE];
 static u32 inputRead, inputWritten;
-static u32 consumed;                 /* bytes lidos e ainda nao devolvidos a janela do cliente */
+static u32 consumed;                 /* bytes read and not yet returned to the client's window */
 static u8 output[MAX_DATA];
 static u32 outputLength;
 
 /**
- * @brief Tamanho de um texto.
- * @param s texto terminado em zero
- * @return caracteres, sem o zero final
+ * @brief Length of a string.
+ * @param s zero-terminated text
+ * @return characters, without the final zero
  * @author Érick Radmann
  */
 static u32 textLength(const char* s) {
@@ -172,22 +172,22 @@ static u32 textLength(const char* s) {
 }
 
 /**
- * @brief Copia bytes.
- * @param dst destino
- * @param src origem
- * @param length quantidade de bytes
+ * @brief Copies bytes.
+ * @param dst destination
+ * @param src source
+ * @param length number of bytes
  * @author Érick Radmann
  */
 static void copyBytes(u8* dst, const u8* src, u32 length) {
     for (u32 i = 0; i < length; i++) dst[i] = src[i];
 }
 
-/* ---------------------------------------------------------------- pacotes */
+/* ---------------------------------------------------------------- packets */
 
 /**
- * @brief Grava um inteiro em big-endian.
- * @param at destino (4 bytes)
- * @param value valor
+ * @brief Stores an integer in big-endian.
+ * @param at destination (4 bytes)
+ * @param value value
  * @author Érick Radmann
  */
 static void storeWord(u8* at, u32 value) {
@@ -195,8 +195,8 @@ static void storeWord(u8* at, u32 value) {
 }
 
 /**
- * @brief Comeca uma mensagem.
- * @param type tipo da mensagem
+ * @brief Starts a message.
+ * @param type message type
  * @author Érick Radmann
  */
 static void begin(u8 type) {
@@ -205,13 +205,13 @@ static void begin(u8 type) {
 }
 
 /**
- * @brief Acrescenta bytes a mensagem.
+ * @brief Appends bytes to the message.
  * @param data bytes
- * @param length quantidade de bytes
+ * @param length number of bytes
  * @author Érick Radmann
  */
 static void addBytes(const u8* data, u32 length) {
-    if (txLength + length > sizeof(tx) - 64) { /* folga para padding e MAC; nunca ocorre com os limites atuais */
+    if (txLength + length > sizeof(tx) - 64) { /* room for padding and MAC; never happens with the current limits */
         connected = false;
         return;
     }
@@ -220,8 +220,8 @@ static void addBytes(const u8* data, u32 length) {
 }
 
 /**
- * @brief Acrescenta um byte.
- * @param value valor
+ * @brief Appends one byte.
+ * @param value value
  * @author Érick Radmann
  */
 static void addByte(u8 value) {
@@ -229,8 +229,8 @@ static void addByte(u8 value) {
 }
 
 /**
- * @brief Acrescenta um inteiro.
- * @param value valor
+ * @brief Appends an integer.
+ * @param value value
  * @author Érick Radmann
  */
 static void addWord(u32 value) {
@@ -240,9 +240,9 @@ static void addWord(u32 value) {
 }
 
 /**
- * @brief Acrescenta bytes precedidos do tamanho.
+ * @brief Appends bytes preceded by their length.
  * @param data bytes
- * @param length quantidade de bytes
+ * @param length number of bytes
  * @author Érick Radmann
  */
 static void addString(const u8* data, u32 length) {
@@ -251,8 +251,8 @@ static void addString(const u8* data, u32 length) {
 }
 
 /**
- * @brief Acrescenta um texto precedido do tamanho.
- * @param s texto terminado em zero
+ * @brief Appends a string preceded by its length.
+ * @param s zero-terminated text
  * @author Érick Radmann
  */
 static void addText(const char* s) {
@@ -260,9 +260,9 @@ static void addText(const char* s) {
 }
 
 /**
- * @brief Monta o nonce do pacote: o contador em 64 bits big-endian.
- * @param nonce recebe 8 bytes
- * @param sequence contador do pacote
+ * @brief Builds the packet nonce: the counter as 64 big-endian bits.
+ * @param nonce receives 8 bytes
+ * @param sequence packet counter
  * @author Érick Radmann
  */
 static void makeNonce(u8 nonce[8], u32 sequence) {
@@ -271,12 +271,12 @@ static void makeNonce(u8 nonce[8], u32 sequence) {
 }
 
 /**
- * @brief Calcula o autenticador Poly1305 de um pacote.
- * @param mac recebe 16 bytes
- * @param packet pacote cifrado, com o tamanho
- * @param length bytes do pacote
- * @param d sentido da conexao
- * @param nonce nonce do pacote
+ * @brief Computes the Poly1305 authenticator of a packet.
+ * @param mac receives 16 bytes
+ * @param packet encrypted packet, including the length
+ * @param length packet bytes
+ * @param d direction of the connection
+ * @param nonce packet nonce
  * @author Érick Radmann
  */
 static void packetMac(u8 mac[MAC_SIZE], const u8* packet, u32 length, const Direction& d, const u8 nonce[8]) {
@@ -287,12 +287,12 @@ static void packetMac(u8 mac[MAC_SIZE], const u8* packet, u32 length, const Dire
 }
 
 /**
- * @brief Completa, cifra e envia a mensagem montada em tx.
+ * @brief Pads, encrypts and sends the message built in tx.
  * @author Érick Radmann
  */
 static void send() {
     if (!connected) return;
-    /* o tamanho so conta no alinhamento quando nao ha cifra */
+    /* the length only counts for alignment when there is no cipher */
     u32 aligned = out.encrypted ? txLength - 4 : txLength;
     u32 padding = 8 - aligned % 8;
     if (padding < 4) padding += 8;
@@ -315,9 +315,9 @@ static void send() {
 }
 
 /**
- * @brief Encerra a conexao avisando o cliente.
- * @param reason codigo da RFC 4253
- * @param text descricao
+ * @brief Ends the connection, telling the client.
+ * @param reason RFC 4253 code
+ * @param text description
  * @author Érick Radmann
  */
 static void disconnect(u32 reason, const char* text) {
@@ -331,9 +331,9 @@ static void disconnect(u32 reason, const char* text) {
 }
 
 /**
- * @brief Completa rx ate um tamanho com o que ja chegou.
- * @param wanted bytes desejados
- * @return true se ja estao todos em rx
+ * @brief Fills rx up to a size with what has already arrived.
+ * @param wanted bytes wanted
+ * @return true if they are all in rx
  * @author Érick Radmann
  */
 static bool fillTo(u32 wanted) {
@@ -343,8 +343,8 @@ static bool fillTo(u32 wanted) {
 }
 
 /**
- * @brief Recebe uma mensagem, sem esperar.
- * @return tipo da mensagem (conteudo em message), ou MSG_NONE
+ * @brief Receives a message, without waiting.
+ * @return message type (contents in message), or MSG_NONE
  * @author Érick Radmann
  */
 static u8 tryReceive() {
@@ -394,7 +394,7 @@ static u8 tryReceive() {
         return MSG_NONE;
     }
     if (rx[5] == MSG_IGNORE || rx[5] == MSG_DEBUG || rx[5] == MSG_UNIMPLEMENTED) {
-        /* strict kex: nada disso pode aparecer antes da cifra */
+        /* strict kex: none of these may appear before encryption */
         if (!firstKexDone) disconnect(3, "unexpected message during key exchange");
         return MSG_NONE;
     }
@@ -402,9 +402,9 @@ static u8 tryReceive() {
 }
 
 /**
- * @brief Espera uma mensagem.
- * @param timeoutMs tempo limite
- * @return tipo da mensagem, ou MSG_NONE se a conexao acabou
+ * @brief Waits for a message.
+ * @param timeoutMs time limit
+ * @return message type, or MSG_NONE if the connection ended
  * @author Érick Radmann
  */
 static u8 receive(u32 timeoutMs) {
@@ -418,13 +418,13 @@ static u8 receive(u32 timeoutMs) {
     return MSG_NONE;
 }
 
-/* -------------------------------------------------------- troca de chaves */
+/* ---------------------------------------------------------- key exchange */
 
 /**
- * @brief Acrescenta bytes com tamanho a um hash.
+ * @brief Adds length-prefixed bytes to a hash.
  * @param h hash
  * @param data bytes
- * @param length quantidade de bytes
+ * @param length number of bytes
  * @author Érick Radmann
  */
 static void hashString(Sha256& h, const u8* data, u32 length) {
@@ -435,11 +435,11 @@ static void hashString(Sha256& h, const u8* data, u32 length) {
 }
 
 /**
- * @brief Procura um nome em uma lista separada por virgulas.
- * @param list lista
- * @param name nome procurado
- * @param first true para olhar so o primeiro item
- * @return true se encontrou
+ * @brief Looks for a name in a comma-separated list.
+ * @param list list
+ * @param name name to find
+ * @param first true to check only the first item
+ * @return true if found
  * @author Érick Radmann
  */
 static bool listHas(Slice list, const char* name, bool first = false) {
@@ -455,12 +455,12 @@ static bool listHas(Slice list, const char* name, bool first = false) {
 }
 
 /**
- * @brief Deriva as chaves de um sentido (RFC 4253, secao 7.2).
- * @param d sentido da conexao
- * @param secret segredo codificado como mpint
- * @param secretLength bytes do segredo
- * @param hash hash desta troca
- * @param letter 'C' cliente para servidor, 'D' servidor para cliente
+ * @brief Derives the keys of one direction (RFC 4253, section 7.2).
+ * @param d direction of the connection
+ * @param secret secret encoded as an mpint
+ * @param secretLength secret bytes
+ * @param hash hash of this exchange
+ * @param letter 'C' client to server, 'D' server to client
  * @author Érick Radmann
  */
 static void deriveKeys(Direction* d, const u8* secret, u32 secretLength, const u8 hash[32], char letter) {
@@ -478,8 +478,8 @@ static void deriveKeys(Direction* d, const u8* secret, u32 secretLength, const u
 }
 
 /**
- * @brief Faz a troca de chaves a partir do KEXINIT que esta em message.
- * @return false se falhou (a conexao foi encerrada)
+ * @brief Performs the key exchange from the KEXINIT held in message.
+ * @return false on failure (the connection was ended)
  * @author Érick Radmann
  */
 static bool exchangeKeys() {
@@ -491,10 +491,10 @@ static bool exchangeKeys() {
     Reader r = message;
     for (u32 i = 0; i < 16; i++) r.byte();
     Slice kex = r.string(), hostKeys = r.string(), cipherIn = r.string(), cipherOut = r.string();
-    r.string(); /* MACs: nao se aplicam a este cifrador */
+    r.string(); /* MACs: do not apply to this cipher */
     r.string();
     Slice compressionIn = r.string(), compressionOut = r.string();
-    r.string(); /* idiomas */
+    r.string(); /* languages */
     r.string();
     bool guessed = r.byte() != 0;
 
@@ -550,7 +550,7 @@ static bool exchangeKeys() {
         return false;
     }
 
-    /* segredo como mpint: sem zeros a esquerda, com 0 extra se o bit alto for 1 */
+    /* secret as an mpint: no leading zeros, with an extra 0 if the high bit is 1 */
     u8 secret[4 + 1 + 32];
     u32 skip = 0;
     while (shared[skip] == 0) skip++;
@@ -604,7 +604,7 @@ static bool exchangeKeys() {
 }
 
 /**
- * @brief Responde a uma mensagem desconhecida.
+ * @brief Answers an unknown message.
  * @author Érick Radmann
  */
 static void sendUnimplemented() {
@@ -616,9 +616,9 @@ static void sendUnimplemented() {
 /* ------------------------------------------------------------------ login */
 
 /**
- * @brief Valor de um caractere base64.
- * @param c caractere
- * @return 0 a 63, ou -1 se nao for base64
+ * @brief Value of a base64 character.
+ * @param c character
+ * @return 0 to 63, or -1 if it is not base64
  * @author Érick Radmann
  */
 static s32 base64Value(u8 c) {
@@ -629,9 +629,9 @@ static s32 base64Value(u8 c) {
 }
 
 /**
- * @brief Procura uma chave em /etc/ssh/authorized_keys.
- * @param blob chave publica no formato SSH
- * @return true se estiver autorizada
+ * @brief Looks for a key in /etc/ssh/authorized_keys.
+ * @param blob public key in SSH format
+ * @return true if it is authorized
  * @author Érick Radmann
  */
 static bool isAuthorized(Slice blob) {
@@ -648,7 +648,7 @@ static bool isAuthorized(Slice blob) {
 
         u32 i = 0;
         while (i < prefixLength && i < length && line[i] == (u8)prefix[i]) i++;
-        if (i < prefixLength) continue; /* outro tipo de chave, opcoes ou comentario */
+        if (i < prefixLength) continue; /* another key type, options or a comment */
 
         u32 bits = 0, bitCount = 0, decoded = 0;
         bool same = true;
@@ -667,13 +667,13 @@ static bool isAuthorized(Slice blob) {
 }
 
 /**
- * @brief Verifica a assinatura de um pedido de login.
- * @param user usuario
- * @param algorithm algoritmo
- * @param blob chave publica
- * @param key 32 bytes da chave
- * @param signatureBlob assinatura no formato SSH
- * @return true se for valida
+ * @brief Verifies the signature of a login request.
+ * @param user user
+ * @param algorithm algorithm
+ * @param blob public key
+ * @param key 32 key bytes
+ * @param signatureBlob signature in SSH format
+ * @return true if it is valid
  * @author Érick Radmann
  */
 static bool isSignatureValid(Slice user, Slice algorithm, Slice blob, const u8* key, Slice signatureBlob) {
@@ -681,7 +681,7 @@ static bool isSignatureValid(Slice user, Slice algorithm, Slice blob, const u8* 
     Slice type = r.string(), signature = r.string();
     if (!r.ok || !type.is(HOST_KEY_NAME) || signature.length != 64) return false;
 
-    /* dados assinados (RFC 4252, secao 7), montados em tx */
+    /* signed data (RFC 4252, section 7), built in tx */
     begin(MSG_AUTH_REQUEST);
     txLength = 5;
     addString(sessionId, 32);
@@ -696,8 +696,8 @@ static bool isSignatureValid(Slice user, Slice algorithm, Slice blob, const u8* 
 }
 
 /**
- * @brief Autentica o cliente por chave publica.
- * @return false se nao conseguiu (a conexao foi encerrada)
+ * @brief Authenticates the client by public key.
+ * @return false if it failed (the connection was ended)
  * @author Érick Radmann
  */
 static bool authenticate() {
@@ -754,10 +754,10 @@ static bool authenticate() {
     return false;
 }
 
-/* ------------------------------------------------------------------ canal */
+/* ---------------------------------------------------------------- channel */
 
 /**
- * @brief Trata um pedido do canal: terminal, shell ou comando.
+ * @brief Handles a channel request: terminal, shell or command.
  * @author Érick Radmann
  */
 static void handleChannelRequest() {
@@ -785,8 +785,8 @@ static void handleChannelRequest() {
 }
 
 /**
- * @brief Trata uma mensagem recebida depois do login.
- * @param type tipo da mensagem
+ * @brief Handles a message received after login.
+ * @param type message type
  * @author Érick Radmann
  */
 static void handleMessage(u8 type) {
@@ -820,7 +820,7 @@ static void handleMessage(u8 type) {
         }
         send();
     } else if (type == MSG_REQUEST_SUCCESS || type == MSG_REQUEST_FAILURE || type == MSG_EXT_INFO) {
-        /* resposta ao keepalive */
+        /* answer to a keepalive */
     } else if (!channelOpen || type < MSG_WINDOW_ADJUST || type > MSG_CHANNEL_FAILURE) {
         sendUnimplemented();
     } else if (type == MSG_WINDOW_ADJUST) {
@@ -849,7 +849,7 @@ static void handleMessage(u8 type) {
 }
 
 /**
- * @brief Trata as mensagens que ja chegaram e vigia a conexao.
+ * @brief Handles the messages that have arrived and watches the connection.
  * @author Érick Radmann
  */
 static void pump() {
@@ -879,7 +879,7 @@ void SshServer::flush() {
         if (n > peerMaxData) n = peerMaxData;
         if (n > peerWindow) n = peerWindow;
         if (n == 0) {
-            pump(); /* espera o cliente abrir a janela */
+            pump(); /* waits for the client to open the window */
             Scheduler::yield();
             continue;
         }
@@ -903,8 +903,8 @@ bool SshServer::tryGetChar(char* c) {
         flush();
         pump();
         if (inputRead == inputWritten) {
-            if (channelClosing) channelOpen = false; /* EOF e nada mais a ler */
-            return false;
+            *c = 0x04; /* EOF acts as Ctrl+D: a running command can still write its output */
+            return channelClosing && isOpen();
         }
     }
     *c = (char)input[inputRead++ % WINDOW_SIZE];
@@ -918,11 +918,11 @@ bool SshServer::tryGetChar(char* c) {
     return true;
 }
 
-/* ---------------------------------------------------------------- conexao */
+/* ------------------------------------------------------------- connection */
 
 /**
- * @brief Le a linha de versao do cliente.
- * @return false se for invalida ou demorar
+ * @brief Reads the client's version line.
+ * @return false if it is invalid or takes too long
  * @author Érick Radmann
  */
 static bool readClientVersion() {
@@ -950,8 +950,8 @@ static bool readClientVersion() {
 }
 
 /**
- * @brief Prepara o gerador aleatorio e a chave do servidor.
- * @return nullptr, ou o motivo da falha
+ * @brief Prepares the random generator and the server key.
+ * @return nullptr, or the reason for the failure
  * @author Érick Radmann
  */
 static const char* prepareKeys() {
@@ -979,19 +979,19 @@ static const char* prepareKeys() {
         crypto_wipe(secret, sizeof(secret));
     }
     if (!ok || hostKey->type != VfsNodeType::File || hostKey->dataSize != 32) return "/etc/ssh/host_key invalido";
-    /* a semente nova precisa estar na flash antes do uso: reutilizar a antiga
-       depois de um reset poderia repetir chaves */
+    /* the new seed must be in flash before use: reusing the old one
+       after a reset could repeat keys */
     if (Persist::save() != Persist::Result::Ok) return "nao foi possivel gravar a semente na flash";
 
     u8 secret[32];
     copyBytes(secret, hostKey->dataBuffer, 32);
-    crypto_ed25519_key_pair(hostSecret, hostPublic, secret); /* tambem apaga secret */
+    crypto_ed25519_key_pair(hostSecret, hostPublic, secret); /* also erases secret */
     return nullptr;
 }
 
 /**
- * @brief Envia um texto direto na UART, mesmo silenciada.
- * @param s texto terminado em zero
+ * @brief Sends text straight to the UART, even when muted.
+ * @param s zero-terminated text
  * @author Érick Radmann
  */
 static void putRawText(const char* s) {
@@ -999,8 +999,8 @@ static void putRawText(const char* s) {
 }
 
 /**
- * @brief Descarta a entrada ate haver um periodo de silencio.
- * @param quietMs duracao do silencio
+ * @brief Discards input until there is a period of silence.
+ * @param quietMs length of the silence
  * @author Érick Radmann
  */
 static void discardInput(u32 quietMs) {
@@ -1054,7 +1054,7 @@ const char* SshServer::serve(SessionFn session) {
                     addWord(peerChannel);
                     send();
                 }
-                /* da tempo ao cliente de se despedir */
+                /* gives the client time to say goodbye */
                 u32 start = Scheduler::currentTick();
                 while (connected && Scheduler::currentTick() - start < 1000) {
                     tryReceive();
@@ -1068,8 +1068,8 @@ const char* SshServer::serve(SessionFn session) {
     crypto_wipe(&out, sizeof(out));
     crypto_wipe(hostSecret, sizeof(hostSecret));
 
-    /* SEGURANCA: a UART volta a ser um console sem senha. A ponte no PC corta o
-       cliente ao ver END_MARKER; o que ele ainda tiver enviado e descartado. */
+    /* SECURITY: the UART becomes a console without a password again. The bridge on the PC
+       cuts the client off when it sees END_MARKER; anything it had already sent is discarded. */
     putRawText(END_MARKER);
     discardInput(1000);
     UartDriver::setMuted(false);

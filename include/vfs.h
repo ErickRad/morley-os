@@ -1,6 +1,6 @@
 /**
  * @file vfs.h
- * @brief Sistema de arquivos em memoria.
+ * @brief In-memory file system.
  * @author Érick Radmann
  */
 
@@ -10,223 +10,223 @@
 #include "spinlock.h"
 
 /**
- * @brief Tipos de no.
+ * @brief Node types.
  * @author Érick Radmann
  */
 enum class VfsNodeType : u32 {
     File = 0,
     Directory = 1,
-    Device = 2      /* conteudo gerado/consumido por funcoes (/dev, /proc, /bin) */
+    Device = 2      /* contents produced/consumed by functions (/dev, /proc, /bin) */
 };
 
 /**
- * @brief Arquivo, diretorio ou dispositivo.
+ * @brief File, directory or device.
  * @author Érick Radmann
  */
 struct VfsNode {
     char name[MAX_FILENAME_LEN];
     VfsNodeType type;
     VfsNode* parent;
-    VfsNode* firstChild;   /* se Directory: primeiro filho da lista ligada */
-    VfsNode* nextSibling;  /* proximo irmao na lista ligada do diretorio pai */
+    VfsNode* firstChild;   /* if Directory: first child of the linked list */
+    VfsNode* nextSibling;  /* next sibling in the parent directory's linked list */
 
-    /* dados de arquivo (apenas se type == File) */
+    /* file data (only if type == File) */
     u8* dataBuffer;
     u32 dataSize;
     u32 dataCapacity;
 
-    /* apenas Device; nullptr = operacao nao suportada */
+    /* Device only; nullptr = operation not supported */
     void (*readFn)(u32 arg);
     bool (*writeFn)(u32 arg, const u8* data, u32 length);
     u32 deviceArg;
 
-    bool builtin;          /* criado no boot: nao pode ser removido nem movido */
+    bool builtin;          /* created at boot: cannot be removed or moved */
 };
 
 /**
- * @brief Arvore de arquivos mantida na RAM.
+ * @brief File tree kept in RAM.
  * @author Érick Radmann
  */
 class Vfs {
 public:
     /**
-     * @brief Cria o diretorio raiz.
+     * @brief Creates the root directory.
      * @author Érick Radmann
      */
     static void init();
 
     /**
-     * @brief Diretorio raiz.
-     * @return no de "/"
+     * @brief Root directory.
+     * @return node of "/"
      * @author Érick Radmann
      */
     static VfsNode* getRoot();
 
     /**
-     * @brief Procura um caminho.
+     * @brief Looks up a path.
      *
-     * resolve um caminho absoluto ou relativo ao 'cwd' informado.
-     * retorna nullptr se nao encontrado
-     * @param cwd diretorio atual
-     * @param path caminho absoluto ou relativo
-     * @return no encontrado, ou nullptr
+     * resolves a path that is absolute or relative to the given 'cwd'.
+     * returns nullptr if not found
+     * @param cwd current directory
+     * @param path absolute or relative path
+     * @return node found, or nullptr
      * @author Érick Radmann
      */
     static VfsNode* resolvePath(VfsNode* cwd, const char* path);
 
     /**
-     * @brief Cria um arquivo vazio.
-     * @param parentDir diretorio pai
-     * @param name nome
-     * @return arquivo, ou nullptr se o nome for invalido, ja existir ou faltar espaco
+     * @brief Creates an empty file.
+     * @param parentDir parent directory
+     * @param name name
+     * @return file, or nullptr if the name is invalid, already exists or there is no room
      * @author Érick Radmann
      */
     static VfsNode* createFile(VfsNode* parentDir, const char* name);
     /**
-     * @brief Cria um diretorio.
-     * @param parentDir diretorio pai
-     * @param name nome
-     * @return diretorio, ou nullptr nos mesmos casos de createFile
+     * @brief Creates a directory.
+     * @param parentDir parent directory
+     * @param name name
+     * @return directory, or nullptr in the same cases as createFile
      * @author Érick Radmann
      */
     static VfsNode* createDirectory(VfsNode* parentDir, const char* name);
     /**
-     * @brief Cria um dispositivo.
-     * @param parentDir diretorio pai
-     * @param name nome
-     * @param readFn gera o conteudo, ou nullptr
-     * @param writeFn recebe dados, ou nullptr
-     * @param arg valor repassado as funcoes
-     * @return dispositivo, ou nullptr em caso de falha
+     * @brief Creates a device.
+     * @param parentDir parent directory
+     * @param name name
+     * @param readFn produces the contents, or nullptr
+     * @param writeFn receives data, or nullptr
+     * @param arg value passed to the functions
+     * @return device, or nullptr on failure
      * @author Érick Radmann
      */
     static VfsNode* createDevice(VfsNode* parentDir, const char* name, void (*readFn)(u32),
                                  bool (*writeFn)(u32, const u8*, u32), u32 arg);
 
     /**
-     * @brief Valida o nome de um no.
+     * @brief Validates a node name.
      *
-     * 1 a 63 caracteres, sem '/', diferente de "." e ".."
-     * @param name nome
-     * @return true se for valido
+     * 1 to 63 characters, without '/', other than "." and ".."
+     * @param name name
+     * @return true if valid
      * @author Érick Radmann
      */
     static bool isValidName(const char* name);
 
     /**
-     * @brief Remove um no.
+     * @brief Removes a node.
      *
-     * remove arquivo ou diretorio vazio
-     * @param node no do sistema de arquivos
-     * @return false se for do sistema ou nao estiver vazio
+     * removes a file or an empty directory
+     * @param node file system node
+     * @return false if it belongs to the system or is not empty
      * @author Érick Radmann
      */
     static bool removeNode(VfsNode* node);
     /**
-     * @brief Move ou renomeia um no.
+     * @brief Moves or renames a node.
      *
-     * newName deve estar livre em newParent
-     * @param node no do sistema de arquivos
-     * @param newParent diretorio de destino
-     * @param newName novo nome
-     * @return false se o destino for invalido
+     * newName must be free in newParent
+     * @param node file system node
+     * @param newParent destination directory
+     * @param newName new name
+     * @return false if the destination is invalid
      * @author Érick Radmann
      */
     static bool moveNode(VfsNode* node, VfsNode* newParent, const char* newName);
     /**
-     * @brief Testa se um no esta dentro de outro.
+     * @brief Tests whether a node is inside another.
      *
-     * true se node == ancestor ou esta dentro dele
-     * @param node no do sistema de arquivos
-     * @param ancestor possivel ancestral
-     * @return true se estiver
+     * true if node == ancestor or is inside it
+     * @param node file system node
+     * @param ancestor possible ancestor
+     * @return true if it is
      * @author Érick Radmann
      */
     static bool isInside(const VfsNode* node, const VfsNode* ancestor);
 
     /**
-     * @brief Nos em uso.
-     * @return quantidade de nos, contando a raiz
+     * @brief Nodes in use.
+     * @return number of nodes, counting the root
      * @author Érick Radmann
      */
     static u32 usedNodes();
 
     /**
-     * @brief Proximo no de uma arvore, em pre-ordem e sem recursao.
-     * @param node no atual
-     * @param root raiz do percurso
-     * @param depth profundidade, atualizada a cada passo
-     * @return proximo no, ou nullptr no fim
+     * @brief Next node of a tree, in pre-order and without recursion.
+     * @param node current node
+     * @param root root of the walk
+     * @param depth depth, updated at every step
+     * @return next node, or nullptr at the end
      * @author Érick Radmann
      */
     static VfsNode* nextInTree(VfsNode* node, VfsNode* root, u32* depth);
 
     /**
-     * @brief Grava em um arquivo.
+     * @brief Writes to a file.
      *
-     * leitura/escrita simples, todo o conteudo de uma vez (arquivos
-     * pequenos - adequado para um kernel didatico rodando em SRAM)
-     * @param file arquivo
-     * @param data bytes de origem
-     * @param length quantidade de bytes
-     * @param append true adiciona ao final, false sobrescreve
-     * @return bytes gravados, ou -1 se faltar memoria ou nao for arquivo
+     * simple read/write of the whole contents at once (small
+     * files - suitable for a teaching kernel running in SRAM)
+     * @param file file
+     * @param data source bytes
+     * @param length number of bytes
+     * @param append true adds to the end, false overwrites
+     * @return bytes written, or -1 if memory is short or it is not a file
      * @author Érick Radmann
      */
     static s32 writeFile(VfsNode* file, const u8* data, u32 length, bool append);
     /**
-     * @brief Le o inicio de um arquivo.
-     * @param file arquivo
-     * @param outBuffer destino
-     * @param maxLength maximo de bytes
-     * @return bytes lidos, ou -1 se nao for arquivo
+     * @brief Reads the beginning of a file.
+     * @param file file
+     * @param outBuffer destination
+     * @param maxLength maximum number of bytes
+     * @return bytes read, or -1 if it is not a file
      * @author Érick Radmann
      */
     static s32 readFile(VfsNode* file, u8* outBuffer, u32 maxLength);
 
     /**
-     * @brief Monta o caminho absoluto de um no.
-     * @param node no do sistema de arquivos
-     * @param outBuffer destino
-     * @param bufferSize tamanho do destino
+     * @brief Builds the absolute path of a node.
+     * @param node file system node
+     * @param outBuffer destination
+     * @param bufferSize destination size
      * @author Érick Radmann
      */
     static void buildFullPath(VfsNode* node, char* outBuffer, u32 bufferSize);
 
 private:
     /**
-     * @brief Procura um filho direto.
-     * @param dir diretorio
-     * @param name nome
-     * @return filho, ou nullptr
+     * @brief Finds a direct child.
+     * @param dir directory
+     * @param name name
+     * @return child, or nullptr
      * @author Érick Radmann
      */
     static VfsNode* findChildByName(VfsNode* dir, const char* name);
     /**
-     * @brief Pega um no livre do pool.
-     * @return no, ou nullptr se o pool acabou
+     * @brief Takes a free node from the pool.
+     * @return node, or nullptr if the pool is exhausted
      * @author Érick Radmann
      */
     static VfsNode* allocNode();
     /**
-     * @brief Cria e liga um no de qualquer tipo.
-     * @param parentDir diretorio pai
-     * @param name nome
-     * @param type tipo do no
-     * @return no, ou nullptr em caso de falha
+     * @brief Creates and links a node of any type.
+     * @param parentDir parent directory
+     * @param name name
+     * @param type node type
+     * @return node, or nullptr on failure
      * @author Érick Radmann
      */
     static VfsNode* createNode(VfsNode* parentDir, const char* name, VfsNodeType type);
     /**
-     * @brief Desliga um no da lista do pai (exige o lock).
-     * @param node no do sistema de arquivos
+     * @brief Unlinks a node from its parent's list (requires the lock).
+     * @param node file system node
      * @author Érick Radmann
      */
     static void unlink(VfsNode* node);
 
     static VfsNode nodePool[MAX_DIR_ENTRIES * 4];
     static u32 nodePoolUsed;
-    static VfsNode* freeNodes;  /* nos removidos, ligados por nextSibling */
+    static VfsNode* freeNodes;  /* removed nodes, linked through nextSibling */
     static u32 freeNodeCount;
     static VfsNode* rootNode;
     static Spinlock vfsLock;

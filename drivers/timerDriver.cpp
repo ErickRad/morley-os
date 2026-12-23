@@ -1,20 +1,20 @@
 /**
  * @file timerDriver.cpp
- * @brief Implementacao do tick (API documentada em timerDriver.h).
+ * @brief Tick implementation (API documented in timerDriver.h).
  * @author Érick Radmann
  */
 
 #include "timerDriver.h"
 #include "hwRegs.h"
 
-#define TIMG_TICK_DIVIDER (APB_CLK_FREQ_HZ / 1000000u)  /* 1 contagem = 1us */
+#define TIMG_TICK_DIVIDER (APB_CLK_FREQ_HZ / 1000000u)  /* 1 count = 1 us */
 
-/* Watchdog feed period: ~60 segundos */
-#define WDT_FEED_PERIOD_TICKS 60000u  /* 60 segundos @ 1000Hz */
+/* Watchdog feed period: about 60 seconds */
+#define WDT_FEED_PERIOD_TICKS 60000u  /* 60 seconds at 1000 Hz */
 
 static volatile u32 wdtFeedCounter = 0;
 
-/* Endereços dos watchdogs - ver bootAsm.S */
+/* Watchdog addresses - see bootAsm.S */
 #define RTC_WDT_KEY    0x50D83AA1u
 #define RTC_WDT_PROT   0x3FF480A4
 #define RTC_WDT_FEED   0x3FF480A0
@@ -22,28 +22,28 @@ static volatile u32 wdtFeedCounter = 0;
 #define TIMG_WDT_FEED  0x3FF5F060
 
 /**
- * @brief Configura um timer e habilita sua interrupcao no nucleo atual.
+ * @brief Configures a timer and enables its interrupt on the current core.
  *
- * Deve rodar no core que vai receber o tick: INTENABLE e por core
- * @param base endereco base do periferico
- * @param intMapReg registrador da matriz de interrupcoes
- * @param periodMicroseconds intervalo entre ticks, em microssegundos
+ * Must run on the core that will receive the tick: INTENABLE is per core
+ * @param base peripheral base address
+ * @param intMapReg interrupt matrix register
+ * @param periodMicroseconds interval between ticks, in microseconds
  * @author Érick Radmann
  */
 static void startTick(u32 base, u32 intMapReg, u32 periodMicroseconds) {
-    /* Desabilitar o timer antes de reconfigurar */
+    /* Disable the timer before reconfiguring it */
     writeReg32(TIMG_T0CONFIG_REG(base), 0);
     
-    /* Reset do contador */
+    /* Reset the counter */
     writeReg32(TIMG_T0LOADLO_REG(base), 0);
     writeReg32(TIMG_T0LOADHI_REG(base), 0);
     writeReg32(TIMG_T0LOAD_REG(base), 1);
 
-    /* Configurar alarme: período em microsegundos */
+    /* Set the alarm: period in microseconds */
     writeReg32(TIMG_T0ALARMLO_REG(base), periodMicroseconds);
     writeReg32(TIMG_T0ALARMHI_REG(base), 0);
 
-    /* Configurar timer */
+    /* Configure the timer */
     u32 config = TIMG_T0CONFIG_ENABLE_BIT
                | TIMG_T0CONFIG_AUTORELOAD_BIT
                | TIMG_T0CONFIG_INCREASE_BIT
@@ -53,13 +53,13 @@ static void startTick(u32 base, u32 intMapReg, u32 periodMicroseconds) {
 
     writeReg32(TIMG_T0CONFIG_REG(base), config);
 
-    /* Habilitar interrupção do timer */
+    /* Enable the timer interrupt */
     writeReg32(TIMG_INT_ENA_TIMERS_REG(base), 0x1);
     
-    /* Mapear interrupção para linha 1 da CPU */
+    /* Map the interrupt to CPU line 1 */
     writeReg32(intMapReg, CPU_INTERRUPT_LINE_TIMER_TICK);
 
-    /* Habilitar interrupção de nível 1 */
+    /* Enable the level 1 interrupt */
     u32 currentIntEnable;
     __asm__ volatile("rsr.intenable %0" : "=r"(currentIntEnable));
     currentIntEnable |= (1u << 1);
@@ -77,13 +77,13 @@ void TimerDriver::initPeriodicTickAppCpu(u32 periodMicroseconds) {
 void TimerDriver::acknowledgeAndRearm(u32 coreId) {
     u32 base = (coreId == CORE_PRO) ? DR_REG_TIMG0_BASE : DR_REG_TIMG1_BASE;
     
-    /* Limpar flag de interrupção */
+    /* Clear the interrupt flag */
     writeReg32(TIMG_INT_CLR_TIMERS_REG(base), 0x1);
     
-    /* Rearmar o alarme */
+    /* Rearm the alarm */
     setRegBits(TIMG_T0CONFIG_REG(base), TIMG_T0CONFIG_ALARM_EN_BIT);
     
-    /* Feed do WDT periodicamente */
+    /* Feed the WDT periodically */
     wdtFeedCounter++;
     if (wdtFeedCounter >= WDT_FEED_PERIOD_TICKS) {
         feedWatchdog();

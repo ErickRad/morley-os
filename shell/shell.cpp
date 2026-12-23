@@ -1,6 +1,6 @@
 /**
  * @file shell.cpp
- * @brief Shell: leitura de linha, pipes, redirecionamento e comandos.
+ * @brief Shell: line editing, pipes, redirection and commands.
  * @author Érick Radmann
  */
 
@@ -11,20 +11,23 @@
 #include "kernelHeap.h"
 #include "gpioDriver.h"
 #include "hwRegs.h"
+#include "clockDriver.h"
+#include "kernelLog.h"
+#include "llama.h"
 #include "persist.h"
 #include "sshServer.h"
 
-#define MORLEY_VERSION "0.3"
 #define BOARD_LED_PIN 2u
 #define CTRL_C 0x03
+#define CTRL_D 0x04
 
 /* ---------------------------------------------------------------- strings */
 
 /**
- * @brief Compara dois textos.
- * @param a primeiro texto
- * @param b segundo texto
- * @return true se forem iguais
+ * @brief Compares two strings.
+ * @param a first string
+ * @param b second string
+ * @return true if they are equal
  * @author Érick Radmann
  */
 static bool strEqual(const char* a, const char* b) {
@@ -35,9 +38,9 @@ static bool strEqual(const char* a, const char* b) {
 }
 
 /**
- * @brief Tamanho de um texto.
- * @param s texto terminado em zero
- * @return caracteres, sem o zero final
+ * @brief Length of a string.
+ * @param s zero-terminated text
+ * @return characters, without the final zero
  * @author Érick Radmann
  */
 static u32 strLength(const char* s) {
@@ -47,11 +50,11 @@ static u32 strLength(const char* s) {
 }
 
 /**
- * @brief Procura um texto dentro de outro.
- * @param text bytes onde procurar
- * @param textLen tamanho de text
- * @param needle texto procurado
- * @return true se encontrou
+ * @brief Looks for a string inside another.
+ * @param text bytes to search
+ * @param textLen size of text
+ * @param needle text to find
+ * @return true if found
  * @author Érick Radmann
  */
 static bool contains(const u8* text, u32 textLen, const char* needle) {
@@ -65,12 +68,12 @@ static bool contains(const u8* text, u32 textLen, const char* needle) {
 }
 
 /**
- * @brief Interpreta um numero sem sinal.
+ * @brief Parses an unsigned number.
  *
- * decimal ou 0x...; false se invalido ou maior que 32 bits
- * @param s texto terminado em zero
- * @param out recebe o numero
- * @return true se for valido
+ * decimal or 0x...; false if invalid or larger than 32 bits
+ * @param s zero-terminated text
+ * @param out receives the number
+ * @return true if valid
  * @author Érick Radmann
  */
 static bool parseU32(const char* s, u32* out) {
@@ -94,10 +97,10 @@ static bool parseU32(const char* s, u32* out) {
     return true;
 }
 
-/* ------------------------------------------------------------------ saida */
+/* ----------------------------------------------------------------- output */
 
 /**
- * @brief Terminal em uso: o console da UART ou uma sessao SSH.
+ * @brief Terminal in use: the UART console or an SSH session.
  * @author Érick Radmann
  */
 struct Terminal {
@@ -105,18 +108,18 @@ struct Terminal {
     void (*put)(char c);
     void (*flush)();
     bool (*isOpen)();
-    bool crlf; /* '\n' vira "\r\n" */
+    bool crlf; /* '\n' becomes "\r\n" */
 };
 
 /**
- * @brief A UART envia na hora: nada a fazer.
+ * @brief The UART sends immediately: nothing to do.
  * @author Érick Radmann
  */
 static void uartFlush() {}
 
 /**
- * @brief O console da UART nunca fecha.
- * @return sempre true
+ * @brief The UART console never closes.
+ * @return always true
  * @author Érick Radmann
  */
 static bool uartIsOpen() {
@@ -130,10 +133,10 @@ static bool exitRequested = false;
 static bool sshRequested = false;
 
 /**
- * @brief Buffer que cresce conforme a saida.
+ * @brief Buffer that grows with the output.
  *
- * Saida dos comandos: UART, ou um buffer quando ha '>' ou '|'.
- * Usada so pela thread do shell. Erros vao sempre para o terminal (fail).
+ * Command output: UART, or a buffer when there is a '>' or '|'.
+ * Used only by the shell thread. Errors always go to the terminal (fail).
  * @author Érick Radmann
  */
 struct Capture {
@@ -145,8 +148,8 @@ struct Capture {
 static Capture* capture = nullptr;
 
 /**
- * @brief Escreve um caractere na saida do comando.
- * @param c caractere
+ * @brief Writes a character to the command output.
+ * @param c character
  * @author Érick Radmann
  */
 static void outChar(char c) {
@@ -172,8 +175,8 @@ static void outChar(char c) {
 }
 
 /**
- * @brief Escreve um texto na saida do comando.
- * @param s texto terminado em zero
+ * @brief Writes a string to the command output.
+ * @param s zero-terminated text
  * @author Érick Radmann
  */
 static void out(const char* s) {
@@ -181,8 +184,8 @@ static void out(const char* s) {
 }
 
 /**
- * @brief Escreve um texto e uma quebra de linha.
- * @param s texto terminado em zero
+ * @brief Writes a string and a line break.
+ * @param s zero-terminated text
  * @author Érick Radmann
  */
 static void outLine(const char* s) {
@@ -191,8 +194,8 @@ static void outLine(const char* s) {
 }
 
 /**
- * @brief Escreve um numero em decimal.
- * @param value valor
+ * @brief Writes a number in decimal.
+ * @param value value
  * @author Érick Radmann
  */
 static void outU32(u32 value) {
@@ -206,9 +209,9 @@ static void outU32(u32 value) {
 }
 
 /**
- * @brief Escreve um numero em hexadecimal.
- * @param value valor
- * @param digits quantidade de digitos
+ * @brief Writes a number in hexadecimal.
+ * @param value value
+ * @param digits number of digits
  * @author Érick Radmann
  */
 static void outHex(u32 value, u32 digits) {
@@ -216,9 +219,9 @@ static void outHex(u32 value, u32 digits) {
 }
 
 /**
- * @brief Escreve um texto completado com espacos.
- * @param s texto terminado em zero
- * @param width largura minima
+ * @brief Writes a string padded with spaces.
+ * @param s zero-terminated text
+ * @param width minimum width
  * @author Érick Radmann
  */
 static void outPadded(const char* s, u32 width) {
@@ -227,10 +230,10 @@ static void outPadded(const char* s, u32 width) {
 }
 
 /**
- * @brief Escreve uma linha "rotulo numero unidade".
- * @param label rotulo
- * @param value valor
- * @param unit unidade
+ * @brief Writes a "label number unit" line.
+ * @param label label
+ * @param value value
+ * @param unit unit
  * @author Érick Radmann
  */
 static void outField(const char* label, u32 value, const char* unit) {
@@ -240,9 +243,9 @@ static void outField(const char* label, u32 value, const char* unit) {
 }
 
 /**
- * @brief Mostra um erro no terminal, mesmo com a saida redirecionada.
- * @param cmd nome do comando, usado na mensagem de erro
- * @param message descricao do erro
+ * @brief Shows an error on the terminal, even with redirected output.
+ * @param cmd command name, used in the error message
+ * @param message error description
  * @author Érick Radmann
  */
 static void fail(const char* cmd, const char* message) {
@@ -255,32 +258,32 @@ static void fail(const char* cmd, const char* message) {
     commandFailed = true;
 }
 
-/* --------------------------------------------------------------- arquivos */
+/* ------------------------------------------------------------------ files */
 
 static VfsNode* cwd = nullptr;
 static VfsNode* homeDir = nullptr;
 
-/* entrada vinda de um pipe */
+/* input coming from a pipe */
 static const u8* pipeData = nullptr;
 static u32 pipeLength = 0;
 static bool hasPipe = false;
 
 /**
- * @brief Conteudo lido de um arquivo, dispositivo ou pipe.
+ * @brief Contents read from a file, device or pipe.
  * @author Érick Radmann
  */
 struct Text {
     const u8* data;
     u32 length;
-    u8* owned; /* liberar depois de usar; nullptr se o dono e o arquivo/pipe */
+    u8* owned; /* free after use; nullptr if the file/pipe owns the data */
 };
 
 /**
- * @brief Le o conteudo de um no.
- * @param cmd nome do comando, usado na mensagem de erro
- * @param node no do sistema de arquivos
- * @param text recebe o conteudo
- * @return false se falhou (o erro ja foi mostrado)
+ * @brief Reads the contents of a node.
+ * @param cmd command name, used in the error message
+ * @param node file system node
+ * @param text receives the contents
+ * @return false on failure (the error was already shown)
  * @author Érick Radmann
  */
 static bool loadNode(const char* cmd, VfsNode* node, Text* text) {
@@ -315,14 +318,14 @@ static bool loadNode(const char* cmd, VfsNode* node, Text* text) {
 }
 
 /**
- * @brief Le a entrada de um comando.
+ * @brief Reads the input of a command.
  *
- * argumento 'index' se existir; senao, a entrada do pipe
- * @param argc quantidade de argumentos, contando o nome do comando
- * @param argv argumentos do comando
- * @param index indice do argumento
- * @param text recebe o conteudo
- * @return false se falhou (o erro ja foi mostrado)
+ * argument 'index' if present; otherwise the pipe input
+ * @param argc number of arguments, counting the command name
+ * @param argv command arguments
+ * @param index argument index
+ * @param text receives the contents
+ * @return false on failure (the error was already shown)
  * @author Érick Radmann
  */
 static bool loadInput(u32 argc, char* argv[], u32 index, Text* text) {
@@ -336,14 +339,14 @@ static bool loadInput(u32 argc, char* argv[], u32 index, Text* text) {
 }
 
 /**
- * @brief Divide um caminho em pai e nome.
+ * @brief Splits a path into parent and name.
  *
- * separa "a/b/c" em diretorio pai (a/b) e nome (c); avisa se for invalido
- * @param cmd nome do comando, usado na mensagem de erro
- * @param path caminho absoluto ou relativo
- * @param parent recebe o diretorio pai
- * @param name recebe o nome (MAX_FILENAME_LEN bytes)
- * @return false se for invalido (o erro ja foi mostrado)
+ * splits "a/b/c" into parent directory (a/b) and name (c); reports invalid paths
+ * @param cmd command name, used in the error message
+ * @param path absolute or relative path
+ * @param parent receives the parent directory
+ * @param name receives the name (MAX_FILENAME_LEN bytes)
+ * @return false if invalid (the error was already shown)
  * @author Érick Radmann
  */
 static bool splitPath(const char* cmd, const char* path, VfsNode** parent, char* name) {
@@ -375,11 +378,11 @@ static bool splitPath(const char* cmd, const char* path, VfsNode** parent, char*
 }
 
 /**
- * @brief Cria um arquivo ou diretorio pelo caminho.
- * @param cmd nome do comando, usado na mensagem de erro
- * @param path caminho absoluto ou relativo
- * @param directory true para diretorio
- * @return no criado, ou nullptr (o erro ja foi mostrado)
+ * @brief Creates a file or directory from its path.
+ * @param cmd command name, used in the error message
+ * @param path absolute or relative path
+ * @param directory true for a directory
+ * @return created node, or nullptr (the error was already shown)
  * @author Érick Radmann
  */
 static VfsNode* createAt(const char* cmd, const char* path, bool directory) {
@@ -392,13 +395,13 @@ static VfsNode* createAt(const char* cmd, const char* path, bool directory) {
 }
 
 /**
- * @brief Grava em um caminho, criando o arquivo se preciso.
- * @param cmd nome do comando, usado na mensagem de erro
- * @param path caminho absoluto ou relativo
- * @param data bytes de origem
- * @param length quantidade de bytes
- * @param append true adiciona ao final, false sobrescreve
- * @return false se falhou (o erro ja foi mostrado)
+ * @brief Writes to a path, creating the file if needed.
+ * @param cmd command name, used in the error message
+ * @param path absolute or relative path
+ * @param data source bytes
+ * @param length number of bytes
+ * @param append true adds to the end, false overwrites
+ * @return false on failure (the error was already shown)
  * @author Érick Radmann
  */
 static bool writePath(const char* cmd, const char* path, const u8* data, u32 length, bool append) {
@@ -424,8 +427,8 @@ static bool writePath(const char* cmd, const char* path, const u8* data, u32 len
 }
 
 /**
- * @brief Escreve o caminho absoluto de um no.
- * @param node no do sistema de arquivos
+ * @brief Writes the absolute path of a node.
+ * @param node file system node
  * @author Érick Radmann
  */
 static void outPath(VfsNode* node) {
@@ -434,10 +437,10 @@ static void outPath(VfsNode* node) {
     out(path);
 }
 
-/* ---------------------------------------------- arquivos virtuais (/proc) */
+/* ------------------------------------------------- virtual files (/proc) */
 
 /**
- * @brief Conteudo de /proc/uptime.
+ * @brief Contents of /proc/uptime.
  * @author Érick Radmann
  */
 static void readUptime(u32) {
@@ -449,7 +452,7 @@ static void readUptime(u32) {
 }
 
 /**
- * @brief Conteudo de /proc/meminfo.
+ * @brief Contents of /proc/meminfo.
  * @author Érick Radmann
  */
 static void readMeminfo(u32) {
@@ -458,17 +461,17 @@ static void readMeminfo(u32) {
 }
 
 /**
- * @brief Conteudo de /proc/cpuinfo.
+ * @brief Contents of /proc/cpuinfo.
  * @author Érick Radmann
  */
 static void readCpuinfo(u32) {
     outLine("Modelo:  ESP32 (Xtensa LX6)");
     outField("Nucleos: ", NUM_CORES, "");
-    outField("Clock:   ", XTAL_FREQ_HZ / 1000000u, " MHz");
+    outField("Clock:   ", CPU_FREQ_HZ / 1000000u, " MHz");
 }
 
 /**
- * @brief Conteudo de /proc/version.
+ * @brief Contents of /proc/version.
  * @author Érick Radmann
  */
 static void readVersion(u32) {
@@ -476,7 +479,7 @@ static void readVersion(u32) {
 }
 
 /**
- * @brief Conteudo de /proc/tasks.
+ * @brief Contents of /proc/tasks.
  * @author Érick Radmann
  */
 static void readTasks(u32) {
@@ -501,14 +504,14 @@ static void readTasks(u32) {
 }
 
 /**
- * @brief Leitura de /dev/null (vazia).
+ * @brief Reads /dev/null (empty).
  * @author Érick Radmann
  */
 static void readNull(u32) {}
 
 /**
- * @brief Escrita em /dev/null (descartada).
- * @return sempre true
+ * @brief Writes to /dev/null (discarded).
+ * @return always true
  * @author Érick Radmann
  */
 static bool writeNull(u32, const u8*, u32) {
@@ -516,9 +519,9 @@ static bool writeNull(u32, const u8*, u32) {
 }
 
 /**
- * @brief Conteudo de /dev/random.
+ * @brief Contents of /dev/random.
  *
- * RNG de hardware. Com o radio desligado a entropia e baixa: nao usar em criptografia
+ * Hardware RNG. With the radio off its entropy is low: do not use for cryptography
  * @author Érick Radmann
  */
 static void readRandom(u32) {
@@ -527,8 +530,8 @@ static void readRandom(u32) {
 }
 
 /**
- * @brief Conteudo de /dev/gpioN.
- * @param pin numero do GPIO
+ * @brief Contents of /dev/gpioN.
+ * @param pin GPIO number
  * @author Érick Radmann
  */
 static void readGpio(u32 pin) {
@@ -536,11 +539,11 @@ static void readGpio(u32 pin) {
 }
 
 /**
- * @brief Escrita em /dev/gpioN: '0' ou '1'.
- * @param pin numero do GPIO
- * @param data bytes de origem
- * @param length quantidade de bytes
- * @return false se o valor ou o pino for invalido
+ * @brief Writes to /dev/gpioN: '0' or '1'.
+ * @param pin GPIO number
+ * @param data source bytes
+ * @param length number of bytes
+ * @return false if the value or the pin is invalid
  * @author Érick Radmann
  */
 static bool writeGpio(u32 pin, const u8* data, u32 length) {
@@ -549,21 +552,21 @@ static bool writeGpio(u32 pin, const u8* data, u32 length) {
     return true;
 }
 
-/* --------------------------------------------------------------- comandos */
+/* --------------------------------------------------------------- commands */
 
 /**
- * @brief Funcao que executa um comando.
+ * @brief Function that runs a command.
  * @author Érick Radmann
  */
 typedef void (*CommandFn)(u32 argc, char* argv[]);
 /**
- * @brief Entrada da tabela de comandos.
+ * @brief Command table entry.
  * @author Érick Radmann
  */
 struct Command {
     const char* name;
     CommandFn run;
-    u32 minArgs; /* sem contar o nome */
+    u32 minArgs; /* not counting the name */
     const char* usage;
     const char* description;
 };
@@ -571,7 +574,7 @@ extern const Command commands[];
 extern const u32 commandCount;
 
 /**
- * @brief Comando help.
+ * @brief help command.
  * @author Érick Radmann
  */
 static void cmdHelp(u32, char*[]) {
@@ -584,8 +587,8 @@ static void cmdHelp(u32, char*[]) {
 }
 
 /**
- * @brief Conteudo de /bin/comando.
- * @param index posicao na tabela de comandos
+ * @brief Contents of /bin/command.
+ * @param index position in the command table
  * @author Érick Radmann
  */
 static void readBin(u32 index) {
@@ -595,9 +598,9 @@ static void readBin(u32 index) {
 }
 
 /**
- * @brief Comando ls.
- * @param argc quantidade de argumentos, contando o nome do comando
- * @param argv argumentos do comando
+ * @brief ls command.
+ * @param argc number of arguments, counting the command name
+ * @param argv command arguments
  * @author Érick Radmann
  */
 static void cmdLs(u32 argc, char* argv[]) {
@@ -618,9 +621,9 @@ static void cmdLs(u32 argc, char* argv[]) {
 }
 
 /**
- * @brief Comando tree.
- * @param argc quantidade de argumentos, contando o nome do comando
- * @param argv argumentos do comando
+ * @brief tree command.
+ * @param argc number of arguments, counting the command name
+ * @param argv command arguments
  * @author Érick Radmann
  */
 static void cmdTree(u32 argc, char* argv[]) {
@@ -635,9 +638,9 @@ static void cmdTree(u32 argc, char* argv[]) {
 }
 
 /**
- * @brief Comando find.
- * @param argc quantidade de argumentos, contando o nome do comando
- * @param argv argumentos do comando
+ * @brief find command.
+ * @param argc number of arguments, counting the command name
+ * @param argv command arguments
  * @author Érick Radmann
  */
 static void cmdFind(u32 argc, char* argv[]) {
@@ -652,9 +655,9 @@ static void cmdFind(u32 argc, char* argv[]) {
 }
 
 /**
- * @brief Comando cd.
- * @param argc quantidade de argumentos, contando o nome do comando
- * @param argv argumentos do comando
+ * @brief cd command.
+ * @param argc number of arguments, counting the command name
+ * @param argv command arguments
  * @author Érick Radmann
  */
 static void cmdCd(u32 argc, char* argv[]) {
@@ -665,7 +668,7 @@ static void cmdCd(u32 argc, char* argv[]) {
 }
 
 /**
- * @brief Comando pwd.
+ * @brief pwd command.
  * @author Érick Radmann
  */
 static void cmdPwd(u32, char*[]) {
@@ -674,9 +677,9 @@ static void cmdPwd(u32, char*[]) {
 }
 
 /**
- * @brief Comando mkdir.
- * @param argc quantidade de argumentos, contando o nome do comando
- * @param argv argumentos do comando
+ * @brief mkdir command.
+ * @param argc number of arguments, counting the command name
+ * @param argv command arguments
  * @author Érick Radmann
  */
 static void cmdMkdir(u32 argc, char* argv[]) {
@@ -684,9 +687,9 @@ static void cmdMkdir(u32 argc, char* argv[]) {
 }
 
 /**
- * @brief Comando touch.
- * @param argc quantidade de argumentos, contando o nome do comando
- * @param argv argumentos do comando
+ * @brief touch command.
+ * @param argc number of arguments, counting the command name
+ * @param argv command arguments
  * @author Érick Radmann
  */
 static void cmdTouch(u32 argc, char* argv[]) {
@@ -696,9 +699,9 @@ static void cmdTouch(u32 argc, char* argv[]) {
 }
 
 /**
- * @brief Comando rm.
- * @param argc quantidade de argumentos, contando o nome do comando
- * @param argv argumentos do comando
+ * @brief rm command.
+ * @param argc number of arguments, counting the command name
+ * @param argv command arguments
  * @author Érick Radmann
  */
 static void cmdRm(u32 argc, char* argv[]) {
@@ -715,7 +718,7 @@ static void cmdRm(u32 argc, char* argv[]) {
         } else if (node->firstChild != nullptr && !recursive) {
             fail("rm", "diretorio nao vazio (use rm -r)");
         } else {
-            /* apaga sempre a folha mais funda, ate chegar em 'node' */
+            /* always deletes the deepest leaf, until it reaches 'node' */
             for (bool done = false; !done;) {
                 VfsNode* leaf = node;
                 while (leaf->firstChild != nullptr) leaf = leaf->firstChild;
@@ -727,8 +730,8 @@ static void cmdRm(u32 argc, char* argv[]) {
 }
 
 /**
- * @brief Comando rmdir.
- * @param argv argumentos do comando
+ * @brief rmdir command.
+ * @param argv command arguments
  * @author Érick Radmann
  */
 static void cmdRmdir(u32, char* argv[]) {
@@ -739,8 +742,8 @@ static void cmdRmdir(u32, char* argv[]) {
 }
 
 /**
- * @brief Comando cp.
- * @param argv argumentos do comando
+ * @brief cp command.
+ * @param argv command arguments
  * @author Érick Radmann
  */
 static void cmdCp(u32, char* argv[]) {
@@ -769,8 +772,8 @@ static void cmdCp(u32, char* argv[]) {
 }
 
 /**
- * @brief Comando mv.
- * @param argv argumentos do comando
+ * @brief mv command.
+ * @param argv command arguments
  * @author Érick Radmann
  */
 static void cmdMv(u32, char* argv[]) {
@@ -790,7 +793,7 @@ static void cmdMv(u32, char* argv[]) {
         return;
     }
     if (target == node) return;
-    /* como no Unix, arquivo substitui arquivo */
+    /* as in Unix, a file replaces a file */
     if (target != nullptr && (target->type != VfsNodeType::File || node->type != VfsNodeType::File)) {
         return fail("mv", "destino ja existe");
     }
@@ -799,9 +802,9 @@ static void cmdMv(u32, char* argv[]) {
 }
 
 /**
- * @brief Escreve bytes, garantindo uma quebra de linha no fim.
- * @param data bytes de origem
- * @param length quantidade de bytes
+ * @brief Writes bytes, ensuring a line break at the end.
+ * @param data source bytes
+ * @param length number of bytes
  * @author Érick Radmann
  */
 static void outText(const u8* data, u32 length) {
@@ -810,9 +813,9 @@ static void outText(const u8* data, u32 length) {
 }
 
 /**
- * @brief Comando cat.
- * @param argc quantidade de argumentos, contando o nome do comando
- * @param argv argumentos do comando
+ * @brief cat command.
+ * @param argc number of arguments, counting the command name
+ * @param argv command arguments
  * @author Érick Radmann
  */
 static void cmdCat(u32 argc, char* argv[]) {
@@ -826,9 +829,9 @@ static void cmdCat(u32 argc, char* argv[]) {
 }
 
 /**
- * @brief Comando head.
- * @param argc quantidade de argumentos, contando o nome do comando
- * @param argv argumentos do comando
+ * @brief head command.
+ * @param argc number of arguments, counting the command name
+ * @param argv command arguments
  * @author Érick Radmann
  */
 static void cmdHead(u32 argc, char* argv[]) {
@@ -849,9 +852,9 @@ static void cmdHead(u32 argc, char* argv[]) {
 }
 
 /**
- * @brief Comando wc.
- * @param argc quantidade de argumentos, contando o nome do comando
- * @param argv argumentos do comando
+ * @brief wc command.
+ * @param argc number of arguments, counting the command name
+ * @param argv command arguments
  * @author Érick Radmann
  */
 static void cmdWc(u32 argc, char* argv[]) {
@@ -874,9 +877,9 @@ static void cmdWc(u32 argc, char* argv[]) {
 }
 
 /**
- * @brief Comando grep.
- * @param argc quantidade de argumentos, contando o nome do comando
- * @param argv argumentos do comando
+ * @brief grep command.
+ * @param argc number of arguments, counting the command name
+ * @param argv command arguments
  * @author Érick Radmann
  */
 static void cmdGrep(u32 argc, char* argv[]) {
@@ -895,9 +898,9 @@ static void cmdGrep(u32 argc, char* argv[]) {
 }
 
 /**
- * @brief Comando hexdump.
- * @param argc quantidade de argumentos, contando o nome do comando
- * @param argv argumentos do comando
+ * @brief hexdump command.
+ * @param argc number of arguments, counting the command name
+ * @param argv command arguments
  * @author Érick Radmann
  */
 static void cmdHexdump(u32 argc, char* argv[]) {
@@ -915,8 +918,8 @@ static void cmdHexdump(u32 argc, char* argv[]) {
 }
 
 /**
- * @brief Comando stat.
- * @param argv argumentos do comando
+ * @brief stat command.
+ * @param argv command arguments
  * @author Érick Radmann
  */
 static void cmdStat(u32, char* argv[]) {
@@ -930,14 +933,14 @@ static void cmdStat(u32, char* argv[]) {
 }
 
 /**
- * @brief Junta os argumentos com espacos e grava no arquivo argv[1].
- * @param argc quantidade de argumentos, contando o nome do comando
- * @param argv argumentos do comando
- * @param append true adiciona ao final, false sobrescreve
+ * @brief Joins the arguments with spaces and writes them to the file argv[1].
+ * @param argc number of arguments, counting the command name
+ * @param argv command arguments
+ * @param append true adds to the end, false overwrites
  * @author Érick Radmann
  */
 static void writeWords(u32 argc, char* argv[], bool append) {
-    static u8 buffer[SHELL_LINE_MAX]; /* a linha inteira sempre cabe */
+    static u8 buffer[SHELL_LINE_MAX]; /* the whole line always fits */
     u32 length = 0;
     for (u32 i = 2; i < argc; i++) {
         for (const char* s = argv[i]; *s != '\0'; s++) buffer[length++] = (u8)*s;
@@ -947,9 +950,9 @@ static void writeWords(u32 argc, char* argv[], bool append) {
 }
 
 /**
- * @brief Comando write.
- * @param argc quantidade de argumentos, contando o nome do comando
- * @param argv argumentos do comando
+ * @brief write command.
+ * @param argc number of arguments, counting the command name
+ * @param argv command arguments
  * @author Érick Radmann
  */
 static void cmdWrite(u32 argc, char* argv[]) {
@@ -957,9 +960,9 @@ static void cmdWrite(u32 argc, char* argv[]) {
 }
 
 /**
- * @brief Comando append.
- * @param argc quantidade de argumentos, contando o nome do comando
- * @param argv argumentos do comando
+ * @brief append command.
+ * @param argc number of arguments, counting the command name
+ * @param argv command arguments
  * @author Érick Radmann
  */
 static void cmdAppend(u32 argc, char* argv[]) {
@@ -967,9 +970,9 @@ static void cmdAppend(u32 argc, char* argv[]) {
 }
 
 /**
- * @brief Comando echo.
- * @param argc quantidade de argumentos, contando o nome do comando
- * @param argv argumentos do comando
+ * @brief echo command.
+ * @param argc number of arguments, counting the command name
+ * @param argv command arguments
  * @author Érick Radmann
  */
 static void cmdEcho(u32 argc, char* argv[]) {
@@ -981,7 +984,7 @@ static void cmdEcho(u32 argc, char* argv[]) {
 }
 
 /**
- * @brief Comando df.
+ * @brief df command.
  * @author Érick Radmann
  */
 static void cmdDf(u32, char*[]) {
@@ -991,43 +994,43 @@ static void cmdDf(u32, char*[]) {
 }
 
 /**
- * @brief Comando ps.
+ * @brief ps command.
  * @author Érick Radmann
  */
 static void cmdPs(u32, char*[]) { readTasks(0); }
 /**
- * @brief Comandos free e meminfo.
+ * @brief free and meminfo commands.
  * @author Érick Radmann
  */
 static void cmdFree(u32, char*[]) { readMeminfo(0); }
 /**
- * @brief Comando uptime.
+ * @brief uptime command.
  * @author Érick Radmann
  */
 static void cmdUptime(u32, char*[]) { readUptime(0); }
 /**
- * @brief Comando uname.
+ * @brief uname command.
  * @author Érick Radmann
  */
 static void cmdUname(u32, char*[]) { readVersion(0); }
 /**
- * @brief Comando random.
+ * @brief random command.
  * @author Érick Radmann
  */
 static void cmdRandom(u32, char*[]) { readRandom(0); }
 /**
- * @brief Comando whoami.
+ * @brief whoami command.
  * @author Érick Radmann
  */
 static void cmdWhoami(u32, char*[]) { outLine("root"); }
 /**
- * @brief Comando clear.
+ * @brief clear command.
  * @author Érick Radmann
  */
 static void cmdClear(u32, char*[]) { out("\x1b[2J\x1b[H"); }
 
 /**
- * @brief Comando hostname.
+ * @brief hostname command.
  * @author Érick Radmann
  */
 static void cmdHostname(u32, char*[]) {
@@ -1036,9 +1039,9 @@ static void cmdHostname(u32, char*[]) {
 }
 
 /**
- * @brief Mostra o erro de uma operacao com threads.
- * @param cmd nome do comando, usado na mensagem de erro
- * @param result resultado do scheduler
+ * @brief Shows the error of a thread operation.
+ * @param cmd command name, used in the error message
+ * @param result scheduler result
  * @author Érick Radmann
  */
 static void reportResult(const char* cmd, Scheduler::Result result) {
@@ -1047,9 +1050,9 @@ static void reportResult(const char* cmd, Scheduler::Result result) {
 }
 
 /**
- * @brief Comando kill.
- * @param argc quantidade de argumentos, contando o nome do comando
- * @param argv argumentos do comando
+ * @brief kill command.
+ * @param argc number of arguments, counting the command name
+ * @param argv command arguments
  * @author Érick Radmann
  */
 static void cmdKill(u32 argc, char* argv[]) {
@@ -1061,8 +1064,8 @@ static void cmdKill(u32 argc, char* argv[]) {
 }
 
 /**
- * @brief Comando renice.
- * @param argv argumentos do comando
+ * @brief renice command.
+ * @param argv command arguments
  * @author Érick Radmann
  */
 static void cmdRenice(u32, char* argv[]) {
@@ -1074,8 +1077,8 @@ static void cmdRenice(u32, char* argv[]) {
 }
 
 /**
- * @brief Comando sleep.
- * @param argv argumentos do comando
+ * @brief sleep command.
+ * @param argv command arguments
  * @author Érick Radmann
  */
 static void cmdSleep(u32, char* argv[]) {
@@ -1090,10 +1093,10 @@ static void cmdSleep(u32, char* argv[]) {
 }
 
 /**
- * @brief Tarefa de exemplo: soma uma sequencia.
+ * @brief Example task: adds up a sequence.
  *
- * conta ate N gerando carga de CPU, para demonstrar o multithreading
- * @param arg quantidade de iteracoes
+ * counts to N to load the CPU, as a multithreading demo
+ * @param arg number of iterations
  * @author Érick Radmann
  */
 static void demoProcessingTask(void* arg) {
@@ -1108,7 +1111,7 @@ static void demoProcessingTask(void* arg) {
 }
 
 /**
- * @brief Tarefa de exemplo: ocupa a CPU ate levar kill.
+ * @brief Example task: keeps the CPU busy until killed.
  * @author Érick Radmann
  */
 static void spinTask(void*) {
@@ -1117,10 +1120,10 @@ static void spinTask(void*) {
 }
 
 /**
- * @brief Tarefa que pisca um pino.
+ * @brief Task that blinks a pin.
  *
- * arg = pino | periodo em ms << 8
- * @param arg pino e periodo compactados
+ * arg = pin | period in ms << 8
+ * @param arg packed pin and period
  * @author Érick Radmann
  */
 static void blinkTask(void* arg) {
@@ -1132,11 +1135,11 @@ static void blinkTask(void* arg) {
 }
 
 /**
- * @brief Cria uma tarefa em segundo plano e mostra o id.
- * @param name nome mostrado no ps
- * @param entry funcao de entrada
- * @param arg argumento
- * @param core nucleo ou SCHEDULER_ANY_CORE
+ * @brief Creates a background task and shows its id.
+ * @param name name shown by ps
+ * @param entry entry function
+ * @param arg argument
+ * @param core core or SCHEDULER_ANY_CORE
  * @author Érick Radmann
  */
 static void startTask(const char* name, ThreadEntryFunc entry, u32 arg, u32 core) {
@@ -1146,12 +1149,12 @@ static void startTask(const char* name, ThreadEntryFunc entry, u32 arg, u32 core
 }
 
 /**
- * @brief Interpreta e valida um pino.
- * @param cmd nome do comando, usado na mensagem de erro
- * @param text texto a interpretar
- * @param output true exige pino com saida
- * @param pin recebe o pino
- * @return false se for invalido (o erro ja foi mostrado)
+ * @brief Parses and validates a pin.
+ * @param cmd command name, used in the error message
+ * @param text text to parse
+ * @param output true requires a pin with output
+ * @param pin receives the pin
+ * @return false if invalid (the error was already shown)
  * @author Érick Radmann
  */
 static bool parsePin(const char* cmd, const char* text, bool output, u32* pin) {
@@ -1167,9 +1170,9 @@ static bool parsePin(const char* cmd, const char* text, bool output, u32* pin) {
 }
 
 /**
- * @brief Comando blink.
- * @param argc quantidade de argumentos, contando o nome do comando
- * @param argv argumentos do comando
+ * @brief blink command.
+ * @param argc number of arguments, counting the command name
+ * @param argv command arguments
  * @author Érick Radmann
  */
 static void cmdBlink(u32 argc, char* argv[]) {
@@ -1182,8 +1185,8 @@ static void cmdBlink(u32 argc, char* argv[]) {
 }
 
 /**
- * @brief Comando run.
- * @param argv argumentos do comando
+ * @brief run command.
+ * @param argv command arguments
  * @author Érick Radmann
  */
 static void cmdRun(u32, char* argv[]) {
@@ -1195,9 +1198,9 @@ static void cmdRun(u32, char* argv[]) {
 }
 
 /**
- * @brief Comando gpio.
- * @param argc quantidade de argumentos, contando o nome do comando
- * @param argv argumentos do comando
+ * @brief gpio command.
+ * @param argc number of arguments, counting the command name
+ * @param argv command arguments
  * @author Érick Radmann
  */
 static void cmdGpio(u32 argc, char* argv[]) {
@@ -1229,26 +1232,26 @@ static void cmdGpio(u32 argc, char* argv[]) {
 }
 
 /**
- * @brief Testa se um endereco pode ser acessado.
+ * @brief Tests whether an address can be accessed.
  *
- * fora destas faixas o acesso trava a CPU
- * @param address endereco
- * @return true se puder
+ * access outside these ranges hangs the CPU
+ * @param address address
+ * @return true if it can
  * @author Érick Radmann
  */
 static bool isMapped(u32 address) {
     return (address & 3) == 0 &&
-           ((address >= 0x3FF00000 && address < 0x3FF80000) ||  /* perifericos */
+           ((address >= 0x3FF00000 && address < 0x3FF80000) ||  /* peripherals */
             (address >= 0x3FFAE000 && address < 0x40000000) ||  /* DRAM */
             (address >= 0x40080000 && address < 0x400A0000));   /* IRAM */
 }
 
 /**
- * @brief Interpreta e valida um endereco.
- * @param cmd nome do comando, usado na mensagem de erro
- * @param text texto a interpretar
- * @param address recebe o endereco
- * @return false se for invalido (o erro ja foi mostrado)
+ * @brief Parses and validates an address.
+ * @param cmd command name, used in the error message
+ * @param text text to parse
+ * @param address receives the address
+ * @return false if invalid (the error was already shown)
  * @author Érick Radmann
  */
 static bool parseAddress(const char* cmd, const char* text, u32* address) {
@@ -1258,16 +1261,16 @@ static bool parseAddress(const char* cmd, const char* text, u32* address) {
 }
 
 /**
- * @brief Comando peek.
- * @param argc quantidade de argumentos, contando o nome do comando
- * @param argv argumentos do comando
+ * @brief peek command.
+ * @param argc number of arguments, counting the command name
+ * @param argv command arguments
  * @author Érick Radmann
  */
 static void cmdPeek(u32 argc, char* argv[]) {
     u32 address, count = 1;
     if (!parseAddress("peek", argv[1], &address)) return;
     if (argc > 2 && (!parseU32(argv[2], &count) || count > 64)) return fail("peek", "quantidade invalida (ate 64)");
-    /* a faixa inteira precisa ser valida, nao so o inicio */
+    /* the whole range must be valid, not only its start */
     if (count == 0 || !isMapped(address + 4 * (count - 1))) return fail("peek", "faixa invalida");
     for (u32 i = 0; i < count; i++) {
         outHex(address + 4 * i, 8);
@@ -1278,8 +1281,8 @@ static void cmdPeek(u32 argc, char* argv[]) {
 }
 
 /**
- * @brief Comando poke.
- * @param argv argumentos do comando
+ * @brief poke command.
+ * @param argv command arguments
  * @author Érick Radmann
  */
 static void cmdPoke(u32, char* argv[]) {
@@ -1290,9 +1293,9 @@ static void cmdPoke(u32, char* argv[]) {
 }
 
 /**
- * @brief Grava os arquivos na flash.
- * @param cmd nome do comando, usado na mensagem de erro
- * @return false se falhou (o erro ja foi mostrado)
+ * @brief Saves the files to flash.
+ * @param cmd command name, used in the error message
+ * @return false on failure (the error was already shown)
  * @author Érick Radmann
  */
 static bool saveFiles(const char* cmd) {
@@ -1304,7 +1307,7 @@ static bool saveFiles(const char* cmd) {
 }
 
 /**
- * @brief Comando sync.
+ * @brief sync command.
  * @author Érick Radmann
  */
 static void cmdSync(u32, char*[]) {
@@ -1312,7 +1315,68 @@ static void cmdSync(u32, char*[]) {
 }
 
 /**
- * @brief Comando exit: encerra a sessao SSH.
+ * @brief Shows generated text as it is produced.
+ * @param text bytes to show
+ * @param length number of bytes
+ * @return false after Ctrl+C or a closed session
+ * @author Érick Radmann
+ */
+static bool showGenerated(const char* text, u32 length) {
+    for (u32 i = 0; i < length; i++) outChar(text[i]);
+    terminal.flush();
+    char c;
+    return !(terminal.get(&c) && c == CTRL_C) && terminal.isOpen();
+}
+
+/**
+ * @brief ai command: continues a text with the local language model.
+ * @author Érick Radmann
+ */
+static void cmdAi(u32 argc, char* argv[]) {
+    Llama::Options options = { 200, 0.8f, readReg32(RNG_DATA_REG) ^ ClockDriver::micros() };
+    u32 at = 1;
+    while (at + 1 < argc && argv[at][0] == '-') {
+        u32 value;
+        if (!parseU32(argv[at + 1], &value)) return fail("ai", "numero invalido");
+        if (strEqual(argv[at], "-n") && value > 0) options.maxTokens = value;
+        else if (strEqual(argv[at], "-t") && value <= 200) options.temperature = (float)value * 0.01f;
+        else if (strEqual(argv[at], "-s")) options.seed = value;
+        else return fail("ai", "opcoes: -n tokens, -t temperatura em % (0-200), -s semente");
+        at += 2;
+    }
+    char prompt[SHELL_LINE_MAX];
+    u32 length = 0;
+    for (; at < argc; at++) {
+        for (const char* p = argv[at]; *p != '\0'; p++) prompt[length++] = *p;
+        if (at + 1 < argc) prompt[length++] = ' ';
+    }
+    prompt[length] = '\0';
+
+    Llama::Stats stats;
+    const char* problem = Llama::generate(prompt, options, showGenerated, &stats);
+    if (problem != nullptr) return fail("ai", problem);
+    outChar('\n');
+    if (capture != nullptr || stats.microseconds < 1000) return; /* only the text goes to files and pipes */
+    u32 rate = stats.tokens * 10000u / (stats.microseconds / 1000u);
+    out("[");
+    outU32(stats.tokens);
+    out(" tokens, ");
+    outU32(rate / 10);
+    outChar('.');
+    outU32(rate % 10);
+    outLine(" tokens/s]");
+}
+
+/**
+ * @brief dmesg command: shows the kernel log.
+ * @author Érick Radmann
+ */
+static void cmdDmesg(u32, char*[]) {
+    KernelLog::replay(outChar);
+}
+
+/**
+ * @brief exit command: ends the SSH session.
  * @author Érick Radmann
  */
 static void cmdExit(u32, char*[]) {
@@ -1321,30 +1385,30 @@ static void cmdExit(u32, char*[]) {
 }
 
 /**
- * @brief Comando sshd: atende uma conexao SSH pela UART.
+ * @brief sshd command: serves one SSH connection through the UART.
  * @author Érick Radmann
  */
 static void cmdSshd(u32, char*[]) {
     if (terminal.get == SshServer::tryGetChar) fail("sshd", "ja esta em uma sessao SSH");
-    else sshRequested = true; /* atendido por runLoop, fora do comando atual */
+    else sshRequested = true; /* handled by runLoop, outside the current command */
 }
 
 /**
- * @brief Comando reboot.
+ * @brief reboot command.
  * @author Érick Radmann
  */
 static void cmdReboot(u32, char*[]) {
     if (!saveFiles("reboot")) return;
     outLine("Reiniciando...");
     terminal.flush();
-    Scheduler::sleepTicks(20); /* deixa a UART terminar de enviar */
+    Scheduler::sleepTicks(20); /* lets the UART finish sending */
     setRegBits(RTC_CNTL_OPTIONS0_REG, RTC_CNTL_SW_SYS_RST_BIT);
     for (;;) {
     }
 }
 
 /**
- * @brief Comando panic: executa uma instrucao ilegal.
+ * @brief panic command: runs an illegal instruction.
  * @author Érick Radmann
  */
 static void cmdPanic(u32, char*[]) {
@@ -1383,12 +1447,14 @@ const Command commands[] = {
     { "sleep",    cmdSleep,    1, "sleep <segundos>",             "espera (Ctrl+C cancela)" },
     { "gpio",     cmdGpio,     0, "gpio [pino] [in|up|down|0|1|toggle]", "le ou controla pinos" },
     { "blink",    cmdBlink,    0, "blink [pino] [ms]",            "pisca um pino em segundo plano" },
+    { "ai",       cmdAi,       0, "ai [-n N] [-t %] [-s N] [texto]", "continua um texto com o modelo de linguagem local" },
     { "peek",     cmdPeek,     1, "peek <endereco> [palavras]",   "le registradores ou memoria" },
     { "poke",     cmdPoke,     2, "poke <endereco> <valor>",      "escreve em registrador ou memoria" },
     { "random",   cmdRandom,   0, "random",                       "numero aleatorio do hardware" },
     { "free",     cmdFree,     0, "free",                         "uso de memoria" },
     { "meminfo",  cmdFree,     0, "meminfo",                      "igual a free" },
     { "uptime",   cmdUptime,   0, "uptime",                       "tempo desde o boot" },
+    { "dmesg",    cmdDmesg,    0, "dmesg",                        "mostra o log do kernel" },
     { "uname",    cmdUname,    0, "uname",                        "versao do sistema" },
     { "hostname", cmdHostname, 0, "hostname",                     "nome da maquina" },
     { "whoami",   cmdWhoami,   0, "whoami",                       "usuario atual" },
@@ -1402,14 +1468,14 @@ const Command commands[] = {
 };
 const u32 commandCount = sizeof(commands) / sizeof(commands[0]);
 
-/* ------------------------------------------------------- linha de comando */
+/* ----------------------------------------------------------- command line */
 
 static char lineBuffer[SHELL_LINE_MAX];
 static char historyLines[SHELL_HISTORY_MAX][SHELL_LINE_MAX];
-static u32 historyCount = 0; /* total ja digitado; o buffer e circular */
+static u32 historyCount = 0; /* total typed so far; the buffer is circular */
 
 /**
- * @brief Comando history.
+ * @brief history command.
  * @author Érick Radmann
  */
 static void cmdHistory(u32, char*[]) {
@@ -1421,23 +1487,23 @@ static void cmdHistory(u32, char*[]) {
     }
 }
 
-/* operadores sao reconhecidos pelo ponteiro, entao "|" entre aspas e texto comum */
+/* operators are recognised by their pointer, so a quoted "|" is plain text */
 static char opPipe[] = "|";
 static char opWrite[] = ">";
 static char opAppend[] = ">>";
 
 /**
- * @brief Separa uma linha em argumentos e operadores.
+ * @brief Splits a line into arguments and operators.
  *
- * false se faltar fechar aspas
- * @param line linha digitada
- * @param argv recebe os argumentos
- * @param argc recebe a quantidade
- * @return false se faltar fechar aspas
+ * false if a closing quote is missing
+ * @param line typed line
+ * @param argv receives the arguments
+ * @param argc receives the count
+ * @return false if a closing quote is missing
  * @author Érick Radmann
  */
 static bool tokenize(const char* line, char* argv[], u32* argc) {
-    static char words[SHELL_LINE_MAX * 2]; /* pior caso: cada caractere com seu '\0' */
+    static char words[SHELL_LINE_MAX * 2]; /* worst case: every character with its own '\0' */
     char* w = words;
     *argc = 0;
     for (;;) {
@@ -1472,9 +1538,9 @@ static bool tokenize(const char* line, char* argv[], u32* argc) {
 }
 
 /**
- * @brief Procura e executa um comando.
- * @param argc quantidade de argumentos, contando o nome do comando
- * @param argv argumentos do comando
+ * @brief Finds and runs a command.
+ * @param argc number of arguments, counting the command name
+ * @param argv command arguments
  * @author Érick Radmann
  */
 static void runCommand(u32 argc, char* argv[]) {
@@ -1498,12 +1564,12 @@ static void runCommand(u32 argc, char* argv[]) {
 }
 
 /**
- * @brief Executa uma linha, com pipes e redirecionamento.
- * @param line linha digitada
+ * @brief Runs a line, with pipes and redirection.
+ * @param line typed line
  * @author Érick Radmann
  */
 static void processLine(const char* line) {
-    static char* argv[SHELL_LINE_MAX + 1]; /* "|||..." gera um token por caractere */
+    static char* argv[SHELL_LINE_MAX + 1]; /* "|||..." produces one token per character */
     u32 argc;
     if (!tokenize(line, argv, &argc)) return fail("shell", "faltou fechar aspas");
 
@@ -1514,7 +1580,7 @@ static void processLine(const char* line) {
         while (end < argc && argv[end] != opPipe) end++;
         bool piped = end < argc;
 
-        /* retira "> arquivo" dos argumentos */
+        /* removes "> file" from the arguments */
         char* target = nullptr;
         bool append = false;
         bool valid = !(piped && end + 1 == argc);
@@ -1555,7 +1621,7 @@ static void processLine(const char* line) {
 }
 
 /**
- * @brief Mostra o prompt.
+ * @brief Shows the prompt.
  * @author Érick Radmann
  */
 static void printPrompt() {
@@ -1564,10 +1630,10 @@ static void printPrompt() {
 }
 
 /**
- * @brief Troca a linha em edicao na tela e no buffer.
- * @param oldLength tamanho da linha atual
- * @param text nova linha
- * @return tamanho da nova linha
+ * @brief Replaces the line being edited, on screen and in the buffer.
+ * @param oldLength length of the current line
+ * @param text new line
+ * @return length of the new line
  * @author Érick Radmann
  */
 static u32 replaceLine(u32 oldLength, const char* text) {
@@ -1583,10 +1649,10 @@ static u32 replaceLine(u32 oldLength, const char* text) {
 static void interact();
 
 /**
- * @brief Executa uma sessao SSH ja autenticada.
- * @param command comando a executar, ou nullptr para o modo interativo
- * @param hasTerminal true se o cliente pediu um terminal
- * @return 0, ou 1 se o comando falhou
+ * @brief Runs an authenticated SSH session.
+ * @param command command to run, or nullptr for interactive mode
+ * @param hasTerminal true if the client asked for a terminal
+ * @return 0, or 1 if the command failed
  * @author Érick Radmann
  */
 static u32 sshSession(const char* command, bool hasTerminal) {
@@ -1604,7 +1670,7 @@ static u32 sshSession(const char* command, bool hasTerminal) {
     terminal.flush();
     terminal = uartTerminal;
     exitRequested = false;
-    /* a sessao pode ter removido o diretorio em que o console estava */
+    /* the session may have removed the directory the console was in */
     bool exists = false;
     u32 depth = 0;
     for (VfsNode* n = Vfs::getRoot(); n != nullptr; n = Vfs::nextInTree(n, Vfs::getRoot(), &depth)) {
@@ -1615,7 +1681,7 @@ static u32 sshSession(const char* command, bool hasTerminal) {
 }
 
 /**
- * @brief Entrega a UART ao servidor SSH ate a conexao terminar.
+ * @brief Hands the UART to the SSH server until the connection ends.
  * @author Érick Radmann
  */
 static void serveSsh() {
@@ -1625,7 +1691,7 @@ static void serveSsh() {
 }
 
 /**
- * @brief Le e executa linhas ate a sessao terminar (o console nunca termina).
+ * @brief Reads and runs lines until the session ends (the console never ends).
  * @author Érick Radmann
  */
 static void interact() {
@@ -1636,7 +1702,7 @@ static void interact() {
 
     u32 length = 0;
     u32 historyPosition = 0;
-    u32 escapeState = 0; /* setas chegam como ESC [ A */
+    u32 escapeState = 0; /* arrow keys arrive as ESC [ A */
     char previous = '\0';
 
     while (terminal.isOpen() && !exitRequested) {
@@ -1663,7 +1729,7 @@ static void interact() {
         } else if (c == 0x1B) {
             escapeState = 1;
         } else if (c == '\n' && last == '\r') {
-            /* segunda metade de um "\r\n" */
+            /* second half of a "\r\n" */
         } else if (c == '\r' || c == '\n') {
             outChar('\n');
             lineBuffer[length] = '\0';
@@ -1680,6 +1746,8 @@ static void interact() {
             outLine("^C");
             length = 0;
             printPrompt();
+        } else if (c == CTRL_D && terminal.get == SshServer::tryGetChar) {
+            exitRequested = true;
         } else if (c == 0x7F || c == 0x08) {
             if (length > 0) {
                 length--;
@@ -1689,7 +1757,7 @@ static void interact() {
             lineBuffer[length++] = c;
             outChar(c);
         } else {
-            outChar('\a'); /* linha cheia ou tecla sem funcao */
+            outChar('\a'); /* line full, or a key with no function */
         }
     }
 }
@@ -1733,5 +1801,4 @@ void Shell::init() {
     writePath("init", "/etc/hostname", (const u8*)hostname, sizeof(hostname) - 1, false);
     writePath("init", "/etc/motd", (const u8*)motd, sizeof(motd) - 1, false);
     Vfs::createDirectory(Vfs::resolvePath(root, "/etc"), "ssh")->builtin = true;
-    if (Persist::load()) UartDriver::putStringLine("Arquivos restaurados da flash");
 }

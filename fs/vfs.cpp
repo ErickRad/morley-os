@@ -1,6 +1,6 @@
 /**
  * @file vfs.cpp
- * @brief Implementacao do sistema de arquivos (API documentada em vfs.h).
+ * @brief File system implementation (API documented in vfs.h).
  * @author Érick Radmann
  */
 
@@ -15,10 +15,10 @@ VfsNode* Vfs::rootNode = nullptr;
 Spinlock Vfs::vfsLock;
 
 /**
- * @brief Copia texto, cortando no limite.
- * @param dst destino
- * @param src origem
- * @param maxLen tamanho do destino, com o zero final
+ * @brief Copies text, cutting it at the limit.
+ * @param dst destination
+ * @param src source
+ * @param maxLen destination size, including the final zero
  * @author Érick Radmann
  */
 static void copyStringBounded(char* dst, const char* src, u32 maxLen) {
@@ -31,10 +31,10 @@ static void copyStringBounded(char* dst, const char* src, u32 maxLen) {
 }
 
 /**
- * @brief Compara dois textos.
- * @param a primeiro texto
- * @param b segundo texto
- * @return true se forem iguais
+ * @brief Compares two strings.
+ * @param a first string
+ * @param b second string
+ * @return true if they are equal
  * @author Érick Radmann
  */
 static bool stringsEqual(const char* a, const char* b) {
@@ -47,9 +47,9 @@ static bool stringsEqual(const char* a, const char* b) {
 }
 
 /**
- * @brief Tamanho de um texto.
- * @param s texto terminado em zero
- * @return caracteres, sem o zero final
+ * @brief Length of a string.
+ * @param s zero-terminated text
+ * @return characters, without the final zero
  * @author Érick Radmann
  */
 static u32 stringLength(const char* s) {
@@ -115,7 +115,7 @@ VfsNode* Vfs::resolvePath(VfsNode* cwd, const char* path) {
             segment[segLen++] = path[pos++];
         }
         segment[segLen] = '\0';
-        if (path[pos] != '\0' && path[pos] != '/') return nullptr; /* nome longo demais */
+        if (path[pos] != '\0' && path[pos] != '/') return nullptr; /* name too long */
         if (path[pos] == '/') pos++;
 
         if (segLen == 0) continue;
@@ -220,7 +220,7 @@ bool Vfs::moveNode(VfsNode* node, VfsNode* newParent, const char* newName) {
 
     if (node->builtin || newParent->type != VfsNodeType::Directory) return false;
     if (!isValidName(newName) || findChildByName(newParent, newName) != nullptr) return false;
-    if (isInside(newParent, node)) return false; /* diretorio para dentro de si mesmo */
+    if (isInside(newParent, node)) return false; /* directory into itself */
     unlink(node);
     copyStringBounded(node->name, newName, MAX_FILENAME_LEN);
     node->parent = newParent;
@@ -299,7 +299,7 @@ void Vfs::buildFullPath(VfsNode* node, char* outBuffer, u32 bufferSize) {
         return;
     }
 
-    /* monta a lista de nomes do node ate a raiz, depois inverte na saida */
+    /* collects the names from the node up to the root, then reverses them on output */
     const VfsNode* chain[64];
     u32 depth = 0;
     const VfsNode* n = node;
@@ -314,7 +314,7 @@ void Vfs::buildFullPath(VfsNode* node, char* outBuffer, u32 bufferSize) {
     }
 
     u32 pos = 0;
-    /* percorre do root (indice depth-1, exclusivo, pois e "/") ate o node (indice 0) */
+    /* walks from the root (index depth-1, excluded because it is "/") to the node (index 0) */
     for (s32 i = (s32)depth - 2; i >= 0; i--) {
         u32 nameLen = stringLength(chain[i]->name);
         if (pos + 1 + nameLen >= bufferSize) break;

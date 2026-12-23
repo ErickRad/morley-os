@@ -1,6 +1,6 @@
 /**
  * @file sshServer.h
- * @brief Servidor SSH.
+ * @brief SSH server.
  * @author Érick Radmann
  */
 
@@ -9,55 +9,55 @@
 #include "kernelTypes.h"
 
 /**
- * @brief Servidor SSH-2 para uma sessao por vez, sobre a UART.
- * | Aceita so curve25519-sha256, ssh-ed25519, chacha20-poly1305 e login por
- * chave publica do usuario root. Exige "strict kex" (protecao contra Terrapin).
- * Escrito para o Morley e sem auditoria externa; as primitivas sao do Monocypher.
+ * @brief SSH-2 server for one session at a time, over the UART.
+ * | Accepts only curve25519-sha256, ssh-ed25519, chacha20-poly1305 and public
+ * key login as root. Requires "strict kex" (protection against Terrapin).
+ * Written for Morley, without an external audit; the primitives are Monocypher's.
  * @author Érick Radmann
  */
 class SshServer {
 public:
     /**
-     * @brief Executa a sessao ja autenticada.
-     * @param command comando de "ssh host comando", ou nullptr para shell interativo
-     * @param hasTerminal true se o cliente pediu um terminal
-     * @return codigo de saida enviado ao cliente
+     * @brief Runs the authenticated session.
+     * @param command command from "ssh host command", or nullptr for an interactive shell
+     * @param hasTerminal true if the client asked for a terminal
+     * @return exit code sent to the client
      * @author Érick Radmann
      */
     typedef u32 (*SessionFn)(const char* command, bool hasTerminal);
 
     /**
-     * @brief Atende uma conexao e devolve a UART ao console.
-     * @param session funcao que executa a sessao
-     * @return nullptr, ou o motivo de nao ter iniciado
+     * @brief Serves one connection and gives the UART back to the console.
+     * @param session function that runs the session
+     * @return nullptr, or the reason it did not start
      * @author Érick Radmann
      */
     static const char* serve(SessionFn session);
 
     /**
-     * @brief Le um byte da sessao sem esperar; envia antes o que estiver pendente.
-     * @param out recebe o byte
-     * @return false se nao havia nada
+     * @brief Reads one session byte without waiting; sends pending output first.
+     * @param out receives the byte, or Ctrl+D (4) on every call after the client's end of input
+     * @return false if there was nothing
      * @author Érick Radmann
      */
     static bool tryGetChar(char* out);
 
     /**
-     * @brief Envia um byte pela sessao (com buffer).
-     * @param c caractere
+     * @brief Sends one byte through the session (buffered).
+     * @param c character
      * @author Érick Radmann
      */
     static void putChar(char c);
 
     /**
-     * @brief Envia o conteudo do buffer.
+     * @brief Sends the buffer contents.
      * @author Érick Radmann
      */
     static void flush();
 
     /**
-     * @brief Informa se a sessao continua aberta.
-     * @return false depois que o cliente saiu ou a conexao falhou
+     * @brief Tells whether the session is still open.
+     * @return false after the client left or the connection failed
      * @author Érick Radmann
      */
     static bool isOpen();

@@ -1,6 +1,6 @@
 /**
  * @file kernelHeap.cpp
- * @brief Heap first-fit com juncao de blocos livres.
+ * @brief First-fit heap that merges free blocks.
  * @author Érick Radmann
  */
 
@@ -8,11 +8,11 @@
 #include "spinlock.h"
 
 /**
- * @brief Cabecalho gravado antes de cada bloco.
+ * @brief Header stored before each block.
  * @author Érick Radmann
  */
 struct HeapBlockHeader {
-    u32 size;              /* tamanho utilizavel (sem contar o header) */
+    u32 size;              /* usable size (without the header) */
     bool isFree;
     HeapBlockHeader* next;
     HeapBlockHeader* prev;
@@ -40,10 +40,10 @@ extern "C" void kernelHeapInit(u8* heapStart, u32 heapSize) {
 }
 
 /**
- * @brief Arredonda para cima.
- * @param value valor
- * @param alignment potencia de 2
- * @return valor alinhado
+ * @brief Rounds up.
+ * @param value value
+ * @param alignment power of 2
+ * @return aligned value
  * @author Érick Radmann
  */
 static u32 alignUp(u32 value, u32 alignment) {
@@ -64,9 +64,9 @@ extern "C" u8* kernelHeapAlloc(u32 size, u32 alignment) {
             u32 neededSize = size + paddingForAlign;
 
             if (block->size >= neededSize) {
-                /* divide o bloco se sobrar espaco suficiente para outro
-                   bloco util depois da alocacao (evita fragmentacao
-                   excessiva em blocos minusculos) */
+                /* split the block if enough room is left for another
+                   useful block after the allocation (avoids excessive
+                   fragmentation into tiny blocks) */
                 if (block->size >= neededSize + HEAP_HEADER_SIZE + HEAP_MIN_SPLIT_SIZE) {
                     HeapBlockHeader* newBlock =
                         (HeapBlockHeader*)((u8*)block + HEAP_HEADER_SIZE + neededSize);
@@ -89,12 +89,12 @@ extern "C" u8* kernelHeapAlloc(u32 size, u32 alignment) {
         block = block->next;
     }
 
-    return nullptr; /* sem memoria disponivel */
+    return nullptr; /* out of memory */
 }
 
 /**
- * @brief Junta o bloco com o seguinte, se este estiver livre.
- * @param block bloco do heap
+ * @brief Merges the block with the next one, if that is free.
+ * @param block heap block
  * @author Érick Radmann
  */
 static void tryCoalesceWithNext(HeapBlockHeader* block) {
@@ -113,8 +113,8 @@ extern "C" void kernelHeapFree(u8* ptr) {
 
     IrqSafeLockGuard guard(heapLock);
 
-    /* varre a lista procurando o bloco cujo espaco de dados contem ptr,
-       pois pode haver padding de alinhamento entre o header e ptr */
+    /* walks the list looking for the block whose data area contains ptr,
+       since there may be alignment padding between the header and ptr */
     HeapBlockHeader* block = heapListHead;
     while (block != nullptr) {
         u8* dataStart = (u8*)block + HEAP_HEADER_SIZE;

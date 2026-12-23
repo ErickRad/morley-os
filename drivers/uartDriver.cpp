@@ -1,6 +1,6 @@
 /**
  * @file uartDriver.cpp
- * @brief Implementacao da UART (API documentada em uartDriver.h).
+ * @brief UART implementation (API documented in uartDriver.h).
  * @author Érick Radmann
  */
 
@@ -10,7 +10,7 @@
 u32 UartDriver::uartBase = DR_REG_UART_BASE;
 volatile bool UartDriver::muted = false;
 
-/* um produtor (tick do core 0) e um consumidor (thread do shell, no mesmo core) */
+/* one producer (core 0 tick) and one consumer (shell thread, on the same core) */
 #define RX_BUFFER_SIZE 4096u
 static volatile u8 rxBuffer[RX_BUFFER_SIZE];
 static volatile u32 rxWritten = 0;
@@ -19,9 +19,9 @@ static volatile u32 rxRead = 0;
 #define UART_FIFO_CAPACITY 128u
 
 /**
- * @brief Bytes aguardando envio.
- * @param base endereco base do periferico
- * @return ocupacao da FIFO de saida
+ * @brief Bytes waiting to be sent.
+ * @param base peripheral base address
+ * @return output FIFO fill level
  * @author Érick Radmann
  */
 static inline u32 txFifoCount(u32 base) {
@@ -30,9 +30,9 @@ static inline u32 txFifoCount(u32 base) {
 }
 
 /**
- * @brief Bytes recebidos e nao lidos.
- * @param base endereco base do periferico
- * @return ocupacao da FIFO de entrada
+ * @brief Bytes received and not read yet.
+ * @param base peripheral base address
+ * @return input FIFO fill level
  * @author Érick Radmann
  */
 static inline u32 rxFifoCount(u32 base) {
@@ -40,26 +40,28 @@ static inline u32 rxFifoCount(u32 base) {
            & UART_STATUS_RXFIFO_CNT_MASK;
 }
 
+void UartDriver::waitTransmitDone() {
+    /* TXFIFO_CNT and ST_UTX_OUT both zero */
+    while (readReg32(UART_STATUS_REG(uartBase)) & 0x0FFF0000u) {
+    }
+}
+
 void UartDriver::init(u32 baudRate) {
     if (baudRate == 0) {
         baudRate = 115200;
     }
 
-    /* Espera a ROM terminar de transmitir (TXFIFO_CNT e ST_UTX_OUT zerados) */
-    while (readReg32(UART_STATUS_REG(uartBase)) & 0x0FFF0000u) {
-    }
-
     writeReg32(UART_CLKDIV_REG(uartBase), (APB_CLK_FREQ_HZ / baudRate) & 0xFFFFF);
 
-    /* 8N1: BIT_NUM=3 (bits 3:2), STOP_BIT_NUM=1 (bits 5:4), clock APB (bit 27) */
+    /* 8N1: BIT_NUM=3 (bits 3:2), STOP_BIT_NUM=1 (bits 5:4), APB clock (bit 27) */
     writeReg32(UART_CONF0_REG(uartBase), (3u << 2) | (1u << 4) | (1u << 27));
 
-    /* Limpar interrupções */
+    /* Clear interrupts */
     writeReg32(UART_INT_CLR_REG(uartBase), 0xFFFFFFFF);
 }
 
 void UartDriver::putRaw(u8 byte) {
-    // Aguarda FIFO ter espaço (conta deve estar abaixo da capacidade)
+    // Wait for room in the FIFO (the count must be below its capacity)
     while (txFifoCount(uartBase) > 125) {
     }
 
@@ -86,7 +88,7 @@ void UartDriver::putString(const char* str) {
         return;
     }
 
-    // Versão explícita para evitar problemas de otimização
+    // Explicit version, to avoid optimization problems
     for (u32 i = 0; str[i] != '\0'; i++) {
         putChar(str[i]);
     }

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Liga o cliente ssh do PC ao servidor SSH do Morley pela porta serial.
+"""Connects the PC's ssh client to the Morley SSH server through the serial port.
 
-  Uma vez:  tools/morley-ssh.py --setup ~/.ssh/id_ed25519.pub
-  Entrar:   ssh -o ProxyCommand="tools/morley-ssh.py" root@morley
-  Rede:     tools/morley-ssh.py --listen 0.0.0.0:2222   (ssh -p 2222 root@IP-DO-PC)
+  Once:     tools/morley-ssh.py --setup ~/.ssh/id_ed25519.pub
+  Log in:   ssh -o ProxyCommand="tools/morley-ssh.py" root@morley
+  Network:  tools/morley-ssh.py --listen 0.0.0.0:2222   (ssh -p 2222 root@PC-ADDRESS)
 
 @author Érick Radmann
 """
@@ -23,31 +23,31 @@ END = b"\r\nMORLEY-SSH-END\r\n"
 
 
 def log(text):
-    """Mostra uma mensagem no terminal do PC.
+    """Shows a message on the PC terminal.
 
-    @param text mensagem
+    @param text message
     @author Érick Radmann
     """
     print(f"morley-ssh: {text}", file=sys.stderr)
 
 
 def open_port(name):
-    """Abre a porta com uso exclusivo; uma segunda conexao falha em vez de misturar dados.
+    """Opens the port for exclusive use; a second connection fails instead of mixing data.
 
-    @param name dispositivo serial
-    @return porta aberta
+    @param name serial device
+    @return open port
     @author Érick Radmann
     """
     return serial.Serial(name, 115200, timeout=0.05, exclusive=True)
 
 
 def read_until(port, pattern, seconds):
-    """Le ate encontrar a expressao regular.
+    """Reads until the regular expression is found.
 
-    @param port porta serial
-    @param pattern expressao regular em bytes
-    @param seconds tempo limite
-    @return tudo o que foi lido
+    @param port serial port
+    @param pattern regular expression in bytes
+    @param seconds time limit
+    @return everything that was read
     @author Érick Radmann
     """
     data = b""
@@ -58,16 +58,16 @@ def read_until(port, pattern, seconds):
 
 
 def start_server(port):
-    """Pede ao console para iniciar o sshd. Nenhum byte do cliente passa antes disso.
+    """Asks the console to start sshd. No client byte goes through before that.
 
-    @param port porta serial
-    @return bytes que chegaram depois do aviso de pronto
+    @param port serial port
+    @return bytes that arrived after the ready marker
     @author Érick Radmann
     """
     for _ in range(4):
         port.reset_input_buffer()
         port.write(b"\x03sshd\r")
-        # a placa ignora a entrada por 1 s depois de cada sessao: esperar mais que isso
+        # the board ignores input for 1 s after each session: wait longer than that
         data = read_until(port, re.escape(READY) + rb"|\nsshd: [^\n]*\n", 2.5)
         if READY in data:
             return data.split(READY, 1)[1]
@@ -78,18 +78,18 @@ def start_server(port):
 
 
 def relay(port, read_fd, write):
-    """Repassa bytes ate a sessao acabar.
+    """Relays bytes until the session ends.
 
-    SEGURANCA: depois de END a serial volta a ser um console root sem senha,
-    entao nada mais do cliente pode ser enviado.
+    SECURITY: after END the serial port is a root console without a password again,
+    so nothing else from the client may be sent.
 
-    @param port porta serial
-    @param read_fd descritor de onde vem os dados do cliente
-    @param write funcao que entrega dados ao cliente
+    @param port serial port
+    @param read_fd descriptor the client data comes from
+    @param write function that delivers data to the client
     @author Érick Radmann
     """
     data = start_server(port)
-    seen = b""  # final do que ja foi repassado: END pode chegar em pedacos
+    seen = b""  # tail of what was already relayed: END may arrive in pieces
     port.timeout = 0
     while True:
         seen += data
@@ -105,17 +105,17 @@ def relay(port, read_fd, write):
         elif read_fd in ready:
             from_client = os.read(read_fd, 512)
             if not from_client:
-                return  # cliente caiu: a placa percebe pelo keepalive
+                return  # client gone: the board notices through the keepalive
             port.write(from_client)
         else:
             return
 
 
 def setup(port, key_file):
-    """Envia a semente aleatoria e autoriza uma chave publica.
+    """Sends the random seed and authorizes a public key.
 
-    @param port porta serial
-    @param key_file arquivo .pub do tipo ssh-ed25519
+    @param port serial port
+    @param key_file .pub file of type ssh-ed25519
     @author Érick Radmann
     """
     with open(key_file, encoding="utf-8") as f:
@@ -124,10 +124,10 @@ def setup(port, key_file):
         raise SystemExit("morley-ssh: use uma chave publica ssh-ed25519 (ssh-keygen -t ed25519)")
 
     def run(command):
-        """Executa um comando no console da placa.
+        """Runs a command on the board console.
 
-        @param command linha de comando
-        @return resposta, com o eco
+        @param command command line
+        @return reply, including the echo
         @author Érick Radmann
         """
         port.reset_input_buffer()
@@ -144,9 +144,9 @@ def setup(port, key_file):
         log("esta chave ja estava autorizada")
     else:
         run(f"echo {line} >> /etc/ssh/authorized_keys")
-    # soma a semente atual, para nunca reduzir a entropia que ja existe
+    # added to the current seed, so existing entropy is never reduced
     run(f"echo {secrets.token_hex(32)} >> /etc/ssh/seed")
-    # o comando com a semente fica no historico: empurra-o para fora
+    # the command holding the seed stays in the history: push it out
     for _ in range(16):
         run("pwd")
     if b"sync:" in run("sync"):
@@ -155,10 +155,10 @@ def setup(port, key_file):
 
 
 def listen(port_name, address):
-    """Atende conexoes TCP, uma por vez.
+    """Serves TCP connections, one at a time.
 
-    @param port_name dispositivo serial
-    @param address [host:]porta
+    @param port_name serial device
+    @param address [host:]port
     @author Érick Radmann
     """
     host, _, number = address.rpartition(":")
@@ -175,7 +175,7 @@ def listen(port_name, address):
 
 
 def write_stdout(data):
-    """Escreve tudo na saida padrao.
+    """Writes everything to standard output.
 
     @param data bytes
     @author Érick Radmann

@@ -1,20 +1,20 @@
 /**
  * @file memFuncs.cpp
- * @brief Funcoes de suporte que o GCC exige: memoria e inteiros de 64 bits.
+ * @brief Support functions required by GCC: memory and 64-bit integers.
  * @author Érick Radmann
  */
 
 #include "kernelTypes.h"
 
-/* O GCC pode gerar chamadas a estas funcoes mesmo em modo freestanding.
- * O atributo impede que ele troque os proprios loops por chamadas a elas. */
+/* GCC may generate calls to these functions even in freestanding mode.
+ * The attribute stops it from replacing their own loops with calls to them. */
 #define NO_LOOP_IDIOM __attribute__((optimize("no-tree-loop-distribute-patterns")))
 
 /**
- * @brief Preenche uma regiao de memoria.
- * @param dst destino
- * @param value byte repetido
- * @param size tamanho em bytes
+ * @brief Fills a memory region.
+ * @param dst destination
+ * @param value repeated byte
+ * @param size size in bytes
  * @return dst
  * @author Érick Radmann
  */
@@ -24,10 +24,10 @@ extern "C" NO_LOOP_IDIOM void* memset(void* dst, int value, size_t size) {
 }
 
 /**
- * @brief Copia memoria entre regioes que nao se sobrepoem.
- * @param dst destino
- * @param src origem
- * @param size tamanho em bytes
+ * @brief Copies memory between regions that do not overlap.
+ * @param dst destination
+ * @param src source
+ * @param size size in bytes
  * @return dst
  * @author Érick Radmann
  */
@@ -36,14 +36,14 @@ extern "C" NO_LOOP_IDIOM void* memcpy(void* dst, const void* src, size_t size) {
     return dst;
 }
 
-/* A libgcc do toolchain usa a ABI "windowed" e nao pode ser ligada a este
- * kernel (CALL0), entao as funcoes de 64 bits usadas ficam aqui. */
+/* The toolchain's libgcc uses the "windowed" ABI and cannot be linked into this
+ * kernel (CALL0), so the 64-bit functions we use live here. */
 
 /**
- * @brief Deslocamento de 64 bits para a esquerda.
- * @param value valor
- * @param shift bits, de 0 a 63
- * @return resultado
+ * @brief 64-bit left shift.
+ * @param value value
+ * @param shift bits, 0 to 63
+ * @return result
  * @author Érick Radmann
  */
 extern "C" u64 __ashldi3(u64 value, int shift) {
@@ -59,10 +59,10 @@ extern "C" u64 __ashldi3(u64 value, int shift) {
 }
 
 /**
- * @brief Deslocamento de 64 bits para a direita, sem sinal.
- * @param value valor
- * @param shift bits, de 0 a 63
- * @return resultado
+ * @brief 64-bit unsigned right shift.
+ * @param value value
+ * @param shift bits, 0 to 63
+ * @return result
  * @author Érick Radmann
  */
 extern "C" u64 __lshrdi3(u64 value, int shift) {
@@ -78,9 +78,9 @@ extern "C" u64 __lshrdi3(u64 value, int shift) {
 }
 
 /**
- * @brief Inverte a ordem dos bytes de um valor de 64 bits.
- * @param value valor
- * @return valor invertido
+ * @brief Reverses the byte order of a 64-bit value.
+ * @param value value
+ * @return reversed value
  * @author Érick Radmann
  */
 extern "C" u64 __bswapdi2(u64 value) {

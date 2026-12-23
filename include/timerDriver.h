@@ -1,6 +1,6 @@
 /**
  * @file timerDriver.h
- * @brief Tick periodico dos dois nucleos.
+ * @brief Periodic tick of both cores.
  * @author Érick Radmann
  */
 
@@ -9,45 +9,45 @@
 #include "kernelTypes.h"
 
 /**
- * @brief Driver dos Timer Groups 0 e 1.
+ * @brief Driver for Timer Groups 0 and 1.
  * @author Érick Radmann
  */
 class TimerDriver {
 public:
     /**
-     * @brief Inicia o tick do core 0.
+     * @brief Starts the core 0 tick.
      *
-     * Configura Timer Group 0, Timer 0 para gerar interrupcao periodica
-     * a cada 'periodMicroseconds' microsegundos, disparando IRQ nivel 1
-     * @param periodMicroseconds intervalo entre ticks, em microssegundos
+     * Configures Timer Group 0, Timer 0 to raise a periodic level 1
+     * interrupt every 'periodMicroseconds' microseconds
+     * @param periodMicroseconds interval between ticks, in microseconds
      * @author Érick Radmann
      */
     static void initPeriodicTick(u32 periodMicroseconds);
 
     /**
-     * @brief Inicia o tick do core 1.
+     * @brief Starts the core 1 tick.
      *
-     * Configura Timer Group 1, Timer 0 para APP_CPU (Core 1).
-     * Deve ser chamado no proprio core 1
-     * @param periodMicroseconds intervalo entre ticks, em microssegundos
+     * Configures Timer Group 1, Timer 0 for the APP_CPU (core 1).
+     * Must be called on core 1 itself
+     * @param periodMicroseconds interval between ticks, in microseconds
      * @author Érick Radmann
      */
     static void initPeriodicTickAppCpu(u32 periodMicroseconds);
 
     /**
-     * @brief Confirma a interrupcao e rearma o alarme.
+     * @brief Acknowledges the interrupt and rearms the alarm.
      *
-     * Deve ser chamado dentro do handler de interrupcao para limpar o
-     * flag e rearmar o alarme. Também alimenta o WDT periodicamente
-     * @param coreId nucleo: CORE_PRO (0) ou CORE_APP (1)
+     * Must be called inside the interrupt handler to clear the
+     * flag and rearm the alarm. Also feeds the WDT periodically
+     * @param coreId core: CORE_PRO (0) or CORE_APP (1)
      * @author Érick Radmann
      */
     static void acknowledgeAndRearm(u32 coreId);
 
     /**
-     * @brief Alimenta os watchdogs.
+     * @brief Feeds the watchdogs.
      *
-     * Alimenta o WDT (RTC e TIMG) - evita reset por timeout
+     * Feeds the WDTs (RTC and TIMG) - avoids a timeout reset
      * @author Érick Radmann
      */
     static void feedWatchdog();

@@ -1,6 +1,6 @@
 /**
  * @file kernelMain.cpp
- * @brief Inicializacao dos dois nucleos.
+ * @brief Startup of both cores.
  * @author Érick Radmann
  */
 
@@ -13,17 +13,24 @@
 #include "smpControl.h"
 #include "timerDriver.h"
 #include "hwRegs.h"
+#include "clockDriver.h"
+#include "flashDriver.h"
+#include "kernelLog.h"
+#include "persist.h"
+
+using Log = KernelLog::Line;
 
 extern "C" {
     extern u8 _heapStart;
     extern u8 _heapEnd;
+    extern u8 _iramStart, _iramEnd, _rodataStart, _bssEnd;
 }
 
 static volatile bool appCpuReady = false;
 
 /**
- * @brief Thread ociosa do core 0; tambem recolhe threads encerradas.
- * @param arg nao usado
+ * @brief Core 0 idle thread; also collects finished threads.
+ * @param arg unused
  * @author Érick Radmann
  */
 static void idleTaskCore0(void* arg) {
@@ -35,8 +42,8 @@ static void idleTaskCore0(void* arg) {
 }
 
 /**
- * @brief Thread ociosa do core 1.
- * @param arg nao usado
+ * @brief Core 1 idle thread.
+ * @param arg unused
  * @author Érick Radmann
  */
 static void idleTaskCore1(void* arg) {
@@ -47,7 +54,7 @@ static void idleTaskCore1(void* arg) {
 }
 
 /**
- * @brief Desliga a protecao de boot do watchdog RTC.
+ * @brief Turns off the RTC watchdog boot protection.
  * @author Érick Radmann
  */
 static void disableFlashbootWatchdog() {
@@ -57,49 +64,64 @@ static void disableFlashbootWatchdog() {
 }
 
 /**
- * @brief Ponto de entrada em C++ do core 0.
+ * @brief C++ entry point of core 0.
  * @author Érick Radmann
  */
 extern "C" void kernelBootCore0() {
     disableFlashbootWatchdog();
-
+    UartDriver::waitTransmitDone();
+    ClockDriver::init();
     UartDriver::init(115200);
-    UartDriver::putStringLine(">>> MORLEY KERNEL");
+
+    u32 coreId;
+    __asm__ volatile("rsr.prid %0" : "=r"(coreId));
+    u32 cpuKhz = ClockDriver::measureCpuKhz();
+    UartDriver::putString("\r\n");
+    Log("morley") << "Morley OS " MORLEY_VERSION " (built " __DATE__ " " __TIME__ ", gcc " __VERSION__ ")";
+    Log("cpu") << "ESP32 Xtensa LX6, 2 cores, FPU enabled";
+    Log("clock") << "PLL locked, CPU " << cpuKhz / 1000 << "." << cpuKhz % 1000 / 100 << " MHz, APB "
+                 << APB_CLK_FREQ_HZ / 1000000u << " MHz";
+    Log("uart0") << "console at 115200 baud, 8N1";
 
     u32 heapSize = (u32)(&_heapEnd - &_heapStart);
     kernelHeapInit(&_heapStart, heapSize);
+    Log("memory") << "kernel " << (u32)(&_bssEnd - &_rodataStart) / 1024 << " KB data, "
+                  << (u32)(&_iramEnd - &_iramStart) / 1024 << " KB code, heap " << heapSize / 1024 << " KB";
 
     Scheduler::init();
+    Log("sched") << "preemptive, " << MAX_THREADS << " slots, " << SCHEDULER_DEFAULT_TIMESLICE_TICKS << " ms time slice";
     Vfs::init();
     Shell::init();
-
-    Scheduler::createThread("idle-core0", idleTaskCore0, nullptr, 0, 2048, CORE_PRO, true);
-    Scheduler::createThread("shell", &Shell::runLoop, nullptr, 10, 16384, CORE_PRO, true);
-
-    UartDriver::putStringLine("Waking Core1...");
-    SmpControl::wakeAppCpu();
-
-    u32 waitSpins = 0;
-    const u32 maxWaitSpins = 20000000u;
-    while (!appCpuReady && waitSpins < maxWaitSpins) {
-        waitSpins++;
-    }
-    if (!appCpuReady) {
-        UartDriver::putStringLine("WARN: Core1 timeout");
+    Log("vfs") << "root mounted, " << Vfs::usedNodes() << " nodes";
+    if (!FlashDriver::init()) {
+        KernelLog::Line("flash", KernelLog::Level::Error) << "no response, files will not persist";
     } else {
-        UartDriver::putStringLine("Core1 OK");
+        Log("flash") << FlashDriver::sizeBytes() / 1048576u << " MB SPI flash, dual output at 40 MHz";
+        if (Persist::load()) Log("flash") << "saved files restored, " << Vfs::usedNodes() << " nodes";
+        else Log("flash") << "no saved files";
     }
 
-    UartDriver::putString("Timer ");
-    UartDriver::putU32(KERNEL_TICK_HZ);
-    UartDriver::putStringLine("Hz");
+    bool threadsOk = Scheduler::createThread("idle-core0", idleTaskCore0, nullptr, 0, 2048, CORE_PRO, true) > 0;
+    threadsOk = Scheduler::createThread("shell", &Shell::runLoop, nullptr, 10, 16384, CORE_PRO, true) > 0 && threadsOk;
+    if (!threadsOk) KernelLog::Line("sched", KernelLog::Level::Error) << "could not create the system threads";
+
+    SmpControl::wakeAppCpu();
+    u32 start = ClockDriver::micros();
+    while (!appCpuReady && ClockDriver::micros() - start < 1000000u) {
+    }
+    if (appCpuReady) Log("smp") << "core 1 online";
+    else KernelLog::Line("smp", KernelLog::Level::Warning) << "core 1 did not start, continuing on one core";
+
+    Log("timer") << KERNEL_TICK_HZ << " Hz tick on each core";
+    Log("morley") << "boot complete, starting shell";
+    /* last step: the first tick leaves this code for good */
     TimerDriver::initPeriodicTick(1000000u / KERNEL_TICK_HZ);
 
     Scheduler::startSchedulingOnThisCore();
 }
 
 /**
- * @brief Ponto de entrada em C++ do core 1.
+ * @brief C++ entry point of core 1.
  * @author Érick Radmann
  */
 extern "C" void kernelBootCore1() {

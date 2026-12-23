@@ -1,6 +1,6 @@
 /**
  * @file threadContext.h
- * @brief Contexto salvo de uma thread e rotinas em assembly.
+ * @brief Saved thread context and assembly routines.
  * @author Érick Radmann
  */
 
@@ -9,10 +9,10 @@
 #include "kernelTypes.h"
 
 /**
- * @brief Registradores salvos na troca de contexto.
+ * @brief Registers saved on a context switch.
  *
- * Layout EXATO esperado por contextSwitchAsm e pelo trampolim de ISR
- * em bootAsm.S. Qualquer mudanca aqui exige atualizar o assembly.
+ * EXACT layout expected by contextSwitchAsm and the ISR trampoline
+ * in bootAsm.S. Any change here requires updating the assembly.
  * @author Érick Radmann
  */
 struct ThreadContext {
@@ -26,19 +26,20 @@ struct ThreadContext {
     u32 scompare1; /* offset 88 */
     u32 acclo;   /* offset 92 */
     u32 acchi;   /* offset 96 */
+    u32 f[16];   /* offset 100 -> f0..f15 (FPU) */
 };
 
-static_assert(sizeof(ThreadContext) == 100, "ThreadContext deve ter 100 bytes (bootAsm.S depende disso)");
+static_assert(sizeof(ThreadContext) == 164, "ThreadContext deve ter 164 bytes (bootAsm.S depende disso)");
 
 /**
- * @brief Copia um contexto inteiro.
+ * @brief Copies a whole context.
  *
- * copia manual (sem depender de memcpy/libc, que nao existe neste
- * ambiente freestanding) - usada no lugar de 'dst = *src' para structs
- * ThreadContext, ja que a atribuicao de struct pelo compilador pode ser
- * expandida para uma chamada de memcpy() que nao temos como linkar.
- * @param dst destino
- * @param src origem
+ * manual copy, used instead of 'dst = *src' for ThreadContext
+ * structs: the compiler may turn a struct assignment into a
+ * memcpy() call, and this runs inside the interrupt handler, where
+ * a plain word-by-word loop keeps the cost predictable.
+ * @param dst destination
+ * @param src source
  * @author Érick Radmann
  */
 static inline void copyThreadContext(ThreadContext* dst, const ThreadContext* src) {
@@ -49,53 +50,53 @@ static inline void copyThreadContext(ThreadContext* dst, const ThreadContext* sr
 
 extern "C" {
     /**
-     * @brief Troca cooperativa de contexto (sem uso hoje).
+     * @brief Cooperative context switch (unused today).
      *
-     * implementadas em bootAsm.S
-     * @param saveTo onde salvar o contexto atual
-     * @param restoreFrom contexto a restaurar
+     * implemented in bootAsm.S
+     * @param saveTo where to save the current context
+     * @param restoreFrom context to restore
      * @author Érick Radmann
      */
     void contextSwitchAsm(ThreadContext* saveTo, ThreadContext* restoreFrom);
     /**
-     * @brief Adquire um lock por espera ativa.
-     * @param lock endereco da palavra do lock
+     * @brief Acquires a lock by busy waiting.
+     * @param lock address of the lock word
      * @author Érick Radmann
      */
     void spinlockAcquireAsm(volatile u32* lock);
     /**
-     * @brief Tenta adquirir um lock uma unica vez.
-     * @param lock endereco da palavra do lock
-     * @return 1 se conseguiu, 0 se estava ocupado
+     * @brief Tries to acquire a lock a single time.
+     * @param lock address of the lock word
+     * @return 1 if acquired, 0 if it was busy
      * @author Érick Radmann
      */
     u32  spinlockTryAcquireAsm(volatile u32* lock);
     /**
-     * @brief Libera um lock.
-     * @param lock endereco da palavra do lock
+     * @brief Releases a lock.
+     * @param lock address of the lock word
      * @author Érick Radmann
      */
     void spinlockReleaseAsm(volatile u32* lock);
     /**
-     * @brief Compara e troca, de forma atomica (S32C1I).
-     * @param addr endereco da palavra
-     * @param expected valor esperado
-     * @param desired valor a gravar
-     * @return 1 se trocou, 0 se o valor era outro
+     * @brief Atomic compare and swap (S32C1I).
+     * @param addr word address
+     * @param expected expected value
+     * @param desired value to store
+     * @return 1 if swapped, 0 if the value was different
      * @author Érick Radmann
      */
     u32  casWordAsm(volatile u32* addr, u32 expected, u32 desired);
 
-    /* scratch buffers de ISR (um por core), referenciados pelo assembly
-       do trampolim de interrupcao nivel 1. Definidos em interruptCore.cpp */
+    /* ISR scratch buffers (one per core), referenced by the assembly of
+       the level 1 interrupt trampoline. Defined in interruptCore.cpp */
     extern ThreadContext isrScratchCore0;
     extern ThreadContext isrScratchCore1;
 
     /**
-     * @brief Trata a interrupcao de nivel 1.
+     * @brief Handles the level 1 interrupt.
      *
-     * chamado pelo trampolim de ISR em bootAsm.S
-     * @param interruptedCtx contexto interrompido; trocar o conteudo troca de thread
+     * called by the ISR trampoline in bootAsm.S
+     * @param interruptedCtx interrupted context; replacing its contents switches threads
      * @author Érick Radmann
      */
     void interruptDispatchLevel1(ThreadContext* interruptedCtx);

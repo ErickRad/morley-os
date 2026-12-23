@@ -1,5 +1,5 @@
 TOOLCHAIN_PREFIX := xtensa-esp32-elf-
-# usa toolchain/bin/ se existir; senao, o toolchain instalado pelo PlatformIO
+# uses toolchain/bin/ if present; otherwise the toolchain installed by PlatformIO
 TOOLCHAIN_BIN_DIR := $(firstword $(wildcard toolchain/bin/ \
     $(HOME)/.platformio/packages/toolchain-xtensa-esp-elf/bin/) toolchain/bin/)
 
@@ -22,7 +22,7 @@ COMMON_FLAGS := -mabi=call0 -mlongcalls -mtext-section-literals \
                 -ffreestanding -fno-builtin \
                 -Wall -Wextra -Os -g -MMD $(INCLUDES)
 
-# secoes por funcao: o linker descarta as partes nao usadas do Monocypher
+# one section per function: the linker drops the unused parts of Monocypher
 CFLAGS := $(COMMON_FLAGS) -std=c11 -ffunction-sections -fdata-sections
 
 CXXFLAGS := $(COMMON_FLAGS) \
@@ -50,9 +50,13 @@ SRCS_C_CXX := \
     drivers/timerDriver.cpp \
     drivers/gpioDriver.cpp \
     drivers/flashDriver.cpp \
+    drivers/clockDriver.cpp \
+    kernel/kernelLog.cpp \
     fs/persist.cpp \
     crypto/sha256.cpp \
     crypto/random.cpp \
+    crypto/crc32.cpp \
+    ai/llama.cpp \
     net/sshServer.cpp \
     fs/vfs.cpp \
     shell/shell.cpp
@@ -73,7 +77,7 @@ OBJS += $(patsubst %.S,$(BUILD_DIR)/%.o,$(SRCS_ASM))
 ESPTOOL := esptool
 PORT ?= /dev/ttyUSB0
 
-.PHONY: all clean checktoolchain flash flash-erase run-ram monitor
+.PHONY: all clean checktoolchain flash flash-erase flash-model run-ram monitor
 
 all: checktoolchain $(TARGET).elf $(TARGET).bin $(TARGET)_esp.bin
 	$(SIZE) $(TARGET).elf
@@ -105,6 +109,9 @@ checktoolchain:
 			echo ""; \
 			;; \
 	esac
+
+# the inference loops are worth the extra code size
+$(BUILD_DIR)/ai/%.o: CXXFLAGS += -O2
 
 $(BUILD_DIR)/%.o: %.cpp
 	@mkdir -p $(dir $@)
@@ -146,7 +153,11 @@ flash: $(TARGET)_esp.bin
 		--flash-size 4MB \
 		0x1000 $(TARGET)_esp.bin
 
-# roda da RAM sem gravar na flash; some no proximo reset
+# language model used by the ai command (address must match ai/llama.cpp)
+flash-model:
+	$(ESPTOOL) --chip esp32 --port $(PORT) write-flash 0x240000 models/stories260K.mlm
+
+# runs from RAM without writing the flash; gone at the next reset
 run-ram: $(TARGET)_esp.bin
 	$(ESPTOOL) --chip esp32 --port $(PORT) --no-stub --after no-reset load-ram $<
 

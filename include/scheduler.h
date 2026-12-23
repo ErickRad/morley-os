@@ -1,6 +1,6 @@
 /**
  * @file scheduler.h
- * @brief Scheduler preemptivo com prioridades e aging, para dois nucleos.
+ * @brief Preemptive scheduler with priorities and aging, for two cores.
  * @author Érick Radmann
  */
 
@@ -11,7 +11,7 @@
 #include "spinlock.h"
 
 /**
- * @brief Estados possiveis de uma thread.
+ * @brief Possible states of a thread.
  * @author Érick Radmann
  */
 enum class ThreadState : u32 {
@@ -24,22 +24,22 @@ enum class ThreadState : u32 {
 };
 
 /**
- * @brief Funcao de entrada de uma thread; recebe o argumento dado na criacao.
+ * @brief Thread entry function; receives the argument given at creation.
  * @author Érick Radmann
  */
 typedef void (*ThreadEntryFunc)(void* arg);
 
 /**
- * @brief Entrada da tabela de threads.
+ * @brief Thread table entry.
  * @author Érick Radmann
  */
 struct Thread {
     ThreadContext context;
     ThreadState state;
-    u32 basePriority;      /* 0 (menor) a 31 (maior), fixada na criacao */
-    u32 effectivePriority;  /* sobe com aging enquanto Ready sem rodar */
+    u32 basePriority;      /* 0 (lowest) to 31 (highest), set at creation */
+    u32 effectivePriority;  /* rises by aging while Ready and not running */
     u32 sleepUntilTick;
-    u32 assignedCore;       /* CORE_PRO, CORE_APP, ou 0xFFFFFFFF = qualquer */
+    u32 assignedCore;       /* CORE_PRO, CORE_APP, or 0xFFFFFFFF = any */
     u32 threadId;
     const char* name;
     u8* stackBase;
@@ -47,43 +47,43 @@ struct Thread {
     ThreadEntryFunc entryFunc;
     void* entryArg;
     u32 timeSliceTicksLeft;
-    u32 cpuTicks;           /* ticks em que estava rodando */
-    bool critical;          /* idle/shell: kill recusado */
+    u32 cpuTicks;           /* ticks spent running */
+    bool critical;          /* idle/shell: kill refused */
 };
 
-/* Politica anti-starvation: a cada tick em que uma thread READY nao roda,
- * sua effectivePriority sobe em AGING_STEP ate um teto, garantindo que
- * eventualmente ela sera escolhida mesmo com threads de prioridade alta
- * sempre ocupadas. Ao rodar, effectivePriority volta para basePriority. */
+/* Anti-starvation policy: on every tick in which a READY thread does not run,
+ * its effectivePriority rises by AGING_STEP up to a ceiling, so it will
+ * eventually be chosen even with high priority threads always
+ * busy. When it runs, effectivePriority returns to basePriority. */
 #define SCHEDULER_AGING_STEP 1
 #define SCHEDULER_MAX_PRIORITY 31
 #define SCHEDULER_DEFAULT_TIMESLICE_TICKS 10
 #define SCHEDULER_ANY_CORE 0xFFFFFFFFu
 
 /**
- * @brief Cria, escolhe, troca e encerra threads.
+ * @brief Creates, picks, switches and ends threads.
  * @author Érick Radmann
  */
 class Scheduler {
 public:
     /**
-     * @brief Esvazia a tabela de threads.
+     * @brief Empties the thread table.
      * @author Érick Radmann
      */
     static void init();
 
     /**
-     * @brief Cria uma thread pronta para rodar.
+     * @brief Creates a thread that is ready to run.
      *
-     * cria uma nova thread; retorna threadId ou -1 se sem slots livres
-     * @param name nome mostrado no ps (nao e copiado)
-     * @param entry funcao de entrada
-     * @param arg argumento entregue a entry
-     * @param priority prioridade de 0 (menor) a 31 (maior)
-     * @param stackSize tamanho da stack em bytes
-     * @param pinnedCore CORE_PRO, CORE_APP ou SCHEDULER_ANY_CORE
-     * @param critical true impede kill e renice
-     * @return id da thread, ou -1 sem vaga ou sem memoria
+     * Takes a free slot and a stack from the kernel heap
+     * @param name name shown by ps (not copied)
+     * @param entry entry function
+     * @param arg argument handed to entry
+     * @param priority priority from 0 (lowest) to 31 (highest)
+     * @param stackSize stack size in bytes
+     * @param pinnedCore CORE_PRO, CORE_APP or SCHEDULER_ANY_CORE
+     * @param critical true forbids kill and renice
+     * @return thread id, or -1 without a free slot or memory
      * @author Érick Radmann
      */
     static s32 createThread(const char* name, ThreadEntryFunc entry, void* arg,
@@ -91,118 +91,118 @@ public:
                              bool critical = false);
 
     /**
-     * @brief Entrega o nucleo atual ao scheduler; nunca retorna.
+     * @brief Hands the current core to the scheduler; never returns.
      *
-     * chamado pelo boot de cada core apos init do hardware local, nunca retorna
+     * called by each core's boot code after local hardware init
      * @author Érick Radmann
      */
     static ATTR_NORETURN void startSchedulingOnThisCore();
 
     /**
-     * @brief Conta o tick e troca de thread quando preciso.
+     * @brief Counts the tick and switches threads when needed.
      *
-     * chamado do handler de timer tick (interruptDispatchLevel1)
-     * @param interruptedCtx contexto interrompido, substituido na troca
-     * @param coreId nucleo: CORE_PRO (0) ou CORE_APP (1)
+     * called from the timer tick handler (interruptDispatchLevel1)
+     * @param interruptedCtx interrupted context, replaced on a switch
+     * @param coreId core: CORE_PRO (0) or CORE_APP (1)
      * @author Érick Radmann
      */
     static void onTimerTickFromIsr(ThreadContext* interruptedCtx, u32 coreId);
 
     /**
-     * @brief Cede a CPU ate o proximo tick.
+     * @brief Gives up the CPU until the next tick.
      *
-     * API cooperativa, chamada pela propria thread
+     * Cooperative API, called by the thread itself
      * @author Érick Radmann
      */
     static void yield();
     /**
-     * @brief Suspende a thread atual.
-     * @param ticks duracao em ticks (1 ms)
+     * @brief Suspends the current thread.
+     * @param ticks duration in ticks (1 ms)
      * @author Érick Radmann
      */
     static void sleepTicks(u32 ticks);
     /**
-     * @brief Encerra a thread atual; nunca retorna.
+     * @brief Ends the current thread; never returns.
      * @author Érick Radmann
      */
     static void exitCurrentThread();
 
     /**
-     * @brief Thread em execucao em um nucleo.
-     * @param coreId nucleo: CORE_PRO (0) ou CORE_APP (1)
-     * @return thread, ou nullptr antes da primeira troca
+     * @brief Thread running on a core.
+     * @param coreId core: CORE_PRO (0) or CORE_APP (1)
+     * @return thread, or nullptr before the first switch
      * @author Érick Radmann
      */
     static Thread* currentThreadOnCore(u32 coreId);
     /**
-     * @brief Ticks desde o boot.
-     * @return contador de ticks (volta a zero em cerca de 49 dias)
+     * @brief Ticks since boot.
+     * @return tick counter (wraps to zero after about 49 days)
      * @author Érick Radmann
      */
     static u32 currentTick();
 
     /**
-     * @brief Copia um slot da tabela com o lock adquirido.
+     * @brief Copies a table slot while holding the lock.
      *
-     * copia o slot da tabela; false se estiver vazio
-     * @param slot posicao na tabela
-     * @param out recebe a copia
-     * @return false se o slot estiver vazio
+     * the copy stays consistent while other threads run
+     * @param slot table position
+     * @param out receives the copy
+     * @return false if the slot is empty
      * @author Érick Radmann
      */
     static bool snapshotThread(u32 slot, Thread* out);
 
     /**
-     * @brief Resultado das operacoes por id.
+     * @brief Result of the operations by id.
      * @author Érick Radmann
      */
     enum class Result { Ok, NotFound, Critical };
     /**
-     * @brief Encerra uma thread.
-     * @param threadId id da thread
-     * @return Ok, NotFound ou Critical
+     * @brief Ends a thread.
+     * @param threadId thread id
+     * @return Ok, NotFound or Critical
      * @author Érick Radmann
      */
     static Result killThread(u32 threadId);
     /**
-     * @brief Muda a prioridade base de uma thread.
-     * @param threadId id da thread
-     * @param priority prioridade de 0 (menor) a 31 (maior)
-     * @return Ok, NotFound ou Critical
+     * @brief Changes the base priority of a thread.
+     * @param threadId thread id
+     * @param priority priority from 0 (lowest) to 31 (highest)
+     * @return Ok, NotFound or Critical
      * @author Érick Radmann
      */
     static Result setPriority(u32 threadId, u32 priority);
 
     /**
-     * @brief Recolhe as threads encerradas.
+     * @brief Collects finished threads.
      *
-     * libera stack e slot das threads encerradas
+     * frees the stack and slot of finished threads
      * @author Érick Radmann
      */
     static void reapZombies();
 
 private:
     /**
-     * @brief Igual a reapZombies, com o lock ja adquirido.
+     * @brief Same as reapZombies, with the lock already held.
      * @author Érick Radmann
      */
     static void reapZombiesLocked();
     /**
-     * @brief Procura uma thread viva pelo id (exige o lock).
-     * @param threadId id da thread
-     * @return thread, ou nullptr
+     * @brief Finds a live thread by id (requires the lock).
+     * @param threadId thread id
+     * @return thread, or nullptr
      * @author Érick Radmann
      */
     static Thread* findThread(u32 threadId);
     /**
-     * @brief Escolhe a thread pronta de maior prioridade efetiva.
-     * @param coreId nucleo: CORE_PRO (0) ou CORE_APP (1)
-     * @return thread, ou nullptr se nenhuma estiver pronta
+     * @brief Picks the ready thread with the highest effective priority.
+     * @param coreId core: CORE_PRO (0) or CORE_APP (1)
+     * @return thread, or nullptr if none is ready
      * @author Érick Radmann
      */
     static Thread* selectNextReadyThread(u32 coreId);
     /**
-     * @brief Sobe a prioridade efetiva das threads que esperam.
+     * @brief Raises the effective priority of waiting threads.
      * @author Érick Radmann
      */
     static void applyAgingToAllReady();
@@ -215,13 +215,13 @@ private:
 };
 
 /**
- * @brief Encerra a thread cuja funcao de entrada retornou.
+ * @brief Ends the thread whose entry function returned.
  *
- * wrapper de linkagem C, chamado por threadTrampolineAsm (bootAsm.S) quando
- * a funcao de entrada de uma thread retorna sem chamar exit explicitamente.
- * Repassa para Scheduler::exitCurrentThread(). Nome diferente de proposito
- * para nao colidir com o metodo estatico da classe (que tem name mangling
- * C++ normal e nao pode ser chamado diretamente do assembly por nome).
+ * C linkage wrapper, called by threadTrampolineAsm (bootAsm.S) when
+ * a thread's entry function returns without calling exit explicitly.
+ * Forwards to Scheduler::exitCurrentThread(). The name differs on purpose,
+ * so it does not clash with the static class method (which has normal C++
+ * name mangling and cannot be called by name directly from assembly).
  * @author Érick Radmann
  */
 extern "C" void threadExitTrampolineC();

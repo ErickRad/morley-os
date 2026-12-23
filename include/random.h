@@ -1,6 +1,6 @@
 /**
  * @file random.h
- * @brief Gerador de numeros aleatorios para criptografia.
+ * @brief Random number generator for cryptography.
  * @author Érick Radmann
  */
 
@@ -9,29 +9,29 @@
 #include "kernelTypes.h"
 
 /**
- * @brief Gerador ChaCha20 com semente secreta.
+ * @brief ChaCha20 generator with a secret seed.
  * 
- * Sem o PLL, o RNG do chip nao tem fonte de entropia garantida. Por isso a
- * seguranca vem da semente enviada pelo PC (tools/morley-ssh.py --setup); o
- * ruido do chip so e misturado a ela.
- * Usar de uma unica thread.
+ * With the radio off, the chip RNG has no guaranteed entropy source. So
+ * security comes from the seed sent by the PC (tools/morley-ssh.py --setup);
+ * chip noise is only mixed into it.
+ * Use from a single thread.
  * @author Érick Radmann
  */
 class Random {
 public:
     /**
-     * @brief Mistura a semente guardada com o ruido do chip.
-     * @param seed semente secreta
-     * @param length tamanho da semente
-     * @param nextSeed recebe a semente que deve substituir a atual ANTES de usar fill
+     * @brief Mixes the stored seed with chip noise.
+     * @param seed secret seed
+     * @param length seed size
+     * @param nextSeed receives the seed that must replace the current one BEFORE fill is used
      * @author Érick Radmann
      */
     static void init(const u8* seed, u32 length, u8 nextSeed[32]);
 
     /**
-     * @brief Gera bytes aleatorios.
-     * @param out destino
-     * @param length quantidade de bytes
+     * @brief Generates random bytes.
+     * @param out destination
+     * @param length number of bytes
      * @author Érick Radmann
      */
     static void fill(u8* out, u32 length);

@@ -1,6 +1,6 @@
 /**
  * @file interruptCore.cpp
- * @brief Despacho de interrupcoes e tela de panico.
+ * @brief Interrupt dispatch and panic screen.
  * @author Érick Radmann
  */
 
@@ -9,7 +9,7 @@
 #include "timerDriver.h"
 #include "uartDriver.h"
 
-/* scratch buffers referenciados pelo trampolim assembly em bootAsm.S */
+/* scratch buffers referenced by the assembly trampoline in bootAsm.S */
 extern "C" ThreadContext isrScratchCore0;
 extern "C" ThreadContext isrScratchCore1;
 
@@ -17,10 +17,10 @@ ThreadContext isrScratchCore0;
 ThreadContext isrScratchCore1;
 
 /**
- * @brief Mostra a causa de uma excecao e para o nucleo.
+ * @brief Shows the cause of an exception and stops the core.
  * @param cause EXCCAUSE
- * @param pc endereco da instrucao
- * @param vaddr endereco acessado
+ * @param pc instruction address
+ * @param vaddr accessed address
  * @author Érick Radmann
  */
 extern "C" void kernelPanic(u32 cause, u32 pc, u32 vaddr) {
@@ -37,8 +37,8 @@ extern "C" void kernelPanic(u32 cause, u32 pc, u32 vaddr) {
 }
 
 /**
- * @brief Identifica o nucleo atual.
- * @return CORE_PRO ou CORE_APP
+ * @brief Identifies the current core.
+ * @return CORE_PRO or CORE_APP
  * @author Érick Radmann
  */
 static inline u32 getCurrentCoreId() {
@@ -47,19 +47,19 @@ static inline u32 getCurrentCoreId() {
     return coreId;
 }
 
-/* Chamado pelo trampolim assembly (_level1InterruptVector) com o contexto
- * completo do codigo interrompido ja salvo em interruptedCtx (que aponta
- * para isrScratchCoreN). Aqui decidimos o que fazer e, se necessario,
- * trocamos o CONTEUDO do scratch pelo contexto da proxima thread - o
- * trampolim assembly restaura o que estiver la ao final, entao a troca
- * de thread "acontece" apenas escrevendo em cima desse buffer. */
+/* Called by the assembly trampoline (_level1InterruptVector) with the full
+ * context of the interrupted code already saved in interruptedCtx (which
+ * points to isrScratchCoreN). Here we decide what to do and, if needed,
+ * replace the CONTENTS of the scratch with the next thread's context - the
+ * assembly trampoline restores whatever is there at the end, so the thread
+ * switch "happens" just by writing over that buffer. */
 extern "C" void interruptDispatchLevel1(ThreadContext* interruptedCtx) {
     u32 coreId = getCurrentCoreId();
 
-    /* neste kernel didatico, a unica fonte de IRQ nivel 1 e o timer do
-       scheduler; caso voce adicione mais fontes (UART RX por interrupcao,
-       GPIO, etc), verifique aqui o registrador INT_ST correspondente
-       para identificar a origem antes de despachar. */
+    /* in this kernel the scheduler timer is the only level 1 IRQ source;
+       if you add more sources (UART RX by interrupt, GPIO, etc.), check
+       the matching INT_ST register here to identify the origin
+       before dispatching. */
     TimerDriver::acknowledgeAndRearm(coreId);
     if (coreId == CORE_PRO) UartDriver::pollReceive();
 

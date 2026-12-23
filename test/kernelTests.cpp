@@ -1,6 +1,6 @@
 /**
  * @file kernelTests.cpp
- * @brief Testes internos do kernel (ainda fora do build).
+ * @brief Internal kernel tests (not part of the build yet).
  * @author Érick Radmann
  */
 
@@ -11,25 +11,25 @@
 #include "uartDriver.h"
 
 /**
- * @brief Testa reserva e liberacao de memoria.
+ * @brief Tests allocating and freeing memory.
  *
- * Teste de Heap Allocation
- * @return true se passou
+ * Heap allocation test
+ * @return true if it passed
  * @author Érick Radmann
  */
 static bool testHeapAllocation() {
-    // Aloc pequeno bloco
+    // Allocate a small block
     u8* ptr1 = kernelHeapAlloc(64, 4);
     if (ptr1 == nullptr) return false;
     
-    // Aloc segundo bloco
+    // Allocate a second block
     u8* ptr2 = kernelHeapAlloc(128, 4);
     if (ptr2 == nullptr) return false;
     
-    // Liberar primeiro
+    // Free the first
     kernelHeapFree(ptr1);
     
-    // Aloc novo bloco (deve reusar espaço)
+    // Allocate a new block (should reuse the space)
     u8* ptr3 = kernelHeapAlloc(32, 4);
     if (ptr3 == nullptr) return false;
     
@@ -40,10 +40,10 @@ static bool testHeapAllocation() {
 }
 
 /**
- * @brief Testa adquirir e liberar um spinlock.
+ * @brief Tests acquiring and releasing a spinlock.
  *
- * Teste de Spinlock
- * @return true se passou
+ * Spinlock test
+ * @return true if it passed
  * @author Érick Radmann
  */
 static bool testSpinlock() {
@@ -51,7 +51,7 @@ static bool testSpinlock() {
     
     {
         SpinlockGuard guard(lock);
-        // Seção crítica protegida
+        // Protected critical section
         volatile u32 value = 42;
         if (value != 42) return false;
     }
@@ -60,10 +60,10 @@ static bool testSpinlock() {
 }
 
 /**
- * @brief Testa posse exclusiva do mutex.
+ * @brief Tests exclusive ownership of the mutex.
  *
- * Teste de Mutex
- * @return true se passou
+ * Mutex test
+ * @return true if it passed
  * @author Érick Radmann
  */
 static bool testMutex() {
@@ -71,12 +71,12 @@ static bool testMutex() {
     
     if (!mtx.tryAcquire(1)) return false;
     
-    // Sem esperar que possa adquirir novamente
+    // Must not be able to acquire it again
     if (mtx.tryAcquire(2)) return false;
     
     mtx.release();
     
-    // Agora deve conseguir
+    // Now it must succeed
     if (!mtx.tryAcquire(2)) return false;
     mtx.release();
     
@@ -84,16 +84,16 @@ static bool testMutex() {
 }
 
 /**
- * @brief Testa a criacao de uma thread.
+ * @brief Tests creating a thread.
  *
- * Teste de Scheduler
- * @return true se passou
+ * Scheduler test
+ * @return true if it passed
  * @author Érick Radmann
  */
 static bool testScheduler() {
     Scheduler::init();
     
-    // Tentar criar uma thread inválida
+    // Try to create an invalid thread
     s32 tid = Scheduler::createThread("test", nullptr, nullptr, 0, 0, CORE_PRO);
     if (tid < 0) return false;
     
@@ -101,9 +101,9 @@ static bool testScheduler() {
 }
 
 /**
- * @brief Roda todos os testes e mostra o resultado na UART.
+ * @brief Runs every test and shows the result on the UART.
  *
- * Runner de testes
+ * Test runner
  * @author Érick Radmann
  */
 void kernelRunTests() {

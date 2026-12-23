@@ -9,35 +9,35 @@
 #include "kernelTypes.h"
 
 /**
- * @brief Calculo incremental de SHA-256.
+ * @brief Incremental SHA-256 computation.
  * @author Érick Radmann
  */
 class Sha256 {
 public:
     /**
-     * @brief Comeca um novo calculo.
+     * @brief Starts a new computation.
      * @author Érick Radmann
      */
     Sha256();
 
     /**
-     * @brief Acrescenta dados.
+     * @brief Adds data.
      * @param data bytes
-     * @param length quantidade de bytes
+     * @param length number of bytes
      * @author Érick Radmann
      */
     void update(const void* data, u32 length);
 
     /**
-     * @brief Termina o calculo.
-     * @param digest recebe 32 bytes
+     * @brief Finishes the computation.
+     * @param digest receives 32 bytes
      * @author Érick Radmann
      */
     void finish(u8 digest[32]);
 
 private:
     /**
-     * @brief Processa o bloco completo de 64 bytes.
+     * @brief Processes the full 64-byte block.
      * @author Érick Radmann
      */
     void processBlock();

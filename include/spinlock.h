@@ -1,6 +1,6 @@
 /**
  * @file spinlock.h
- * @brief Locks de espera ativa, seguros entre os dois nucleos.
+ * @brief Busy-wait locks, safe between the two cores.
  * @author Érick Radmann
  */
 
@@ -10,37 +10,37 @@
 #include "threadContext.h"
 
 /**
- * @brief Bloqueia interrupcoes no nucleo atual.
- * @return valor anterior de PS, para restoreIrqState
+ * @brief Blocks interrupts on the current core.
+ * @return previous PS value, for restoreIrqState
  * @author Érick Radmann
  */
 extern "C" u32 disableIrqReturnState();
 /**
- * @brief Restaura o estado de interrupcoes.
- * @param psState valor devolvido por disableIrqReturnState
+ * @brief Restores the interrupt state.
+ * @param psState value returned by disableIrqReturnState
  * @author Érick Radmann
  */
 extern "C" void restoreIrqState(u32 psState);
 
 /**
- * @brief Lock simples por espera ativa.
+ * @brief Simple busy-wait lock.
  *
- * Spinlock simples baseado em S32C1I. Usar para secoes muito curtas
- * (poucas instrucoes) onde a ordem de quem pega o lock nao importa.
- * NAO usar para filas do scheduler (pode causar starvation sob alta
- * contencao) - para isso usar TicketLock abaixo.
+ * Simple spinlock based on S32C1I. Use for very short sections
+ * (a few instructions) where the order of acquisition does not matter.
+ * Do NOT use for scheduler queues (it can starve a core under high
+ * contention) - use TicketLock below for that.
  * @author Érick Radmann
  */
 class Spinlock {
 public:
     /**
-     * @brief Cria o lock livre.
+     * @brief Creates the lock unlocked.
      * @author Érick Radmann
      */
     Spinlock() : lockWord(0) {}
 
     /**
-     * @brief Adquire o lock, esperando ate ficar livre.
+     * @brief Acquires the lock, waiting until it is free.
      * @author Érick Radmann
      */
     void acquire() {
@@ -48,8 +48,8 @@ public:
     }
 
     /**
-     * @brief Tenta adquirir uma vez.
-     * @return true se conseguiu
+     * @brief Tries to acquire once.
+     * @return true if acquired
      * @author Érick Radmann
      */
     bool tryAcquire() {
@@ -57,7 +57,7 @@ public:
     }
 
     /**
-     * @brief Libera o lock.
+     * @brief Releases the lock.
      * @author Érick Radmann
      */
     void release() {
@@ -69,23 +69,23 @@ private:
 };
 
 /**
- * @brief Guarda RAII para Spinlock.
+ * @brief RAII guard for Spinlock.
  *
- * Guarda RAII para Spinlock
+ * Released at the end of the scope
  * @author Érick Radmann
  */
 class SpinlockGuard {
 public:
     /**
-     * @brief Adquire o lock.
-     * @param lockRef lock a adquirir
+     * @brief Acquires the lock.
+     * @param lockRef lock to acquire
      * @author Érick Radmann
      */
     explicit SpinlockGuard(Spinlock& lockRef) : lock(lockRef) {
         lock.acquire();
     }
     /**
-     * @brief Libera o lock.
+     * @brief Releases the lock.
      * @author Érick Radmann
      */
     ~SpinlockGuard() {
@@ -99,18 +99,18 @@ private:
 };
 
 /**
- * @brief Guarda RAII que tambem bloqueia interrupcoes.
+ * @brief RAII guard that also blocks interrupts.
  *
- * Guard com desabilitar/restaurar interrupts para proteger secoes
- * criticas contra IRQ. Mais pesado que SpinlockGuard mas necessario
- * quando o lock pode ser acessado de contextos ISR.
+ * Disables and restores interrupts to protect critical sections
+ * from IRQs. Heavier than SpinlockGuard, but required
+ * when the lock can be taken from ISR context.
  * @author Érick Radmann
  */
 class IrqSafeLockGuard {
 public:
     /**
-     * @brief Bloqueia interrupcoes e adquire o lock.
-     * @param lockRef lock a adquirir
+     * @brief Blocks interrupts and acquires the lock.
+     * @param lockRef lock to acquire
      * @author Érick Radmann
      */
     explicit IrqSafeLockGuard(Spinlock& lockRef) : lock(lockRef) {
@@ -118,7 +118,7 @@ public:
         lock.acquire();
     }
     /**
-     * @brief Libera o lock e restaura as interrupcoes.
+     * @brief Releases the lock and restores interrupts.
      * @author Érick Radmann
      */
     ~IrqSafeLockGuard() {
@@ -134,36 +134,36 @@ private:
 };
 
 /**
- * @brief Lock justo (FIFO) por tickets.
+ * @brief Fair (FIFO) ticket lock.
  *
- * Ticket lock: garante ordem FIFO de aquisicao entre os cores/threads
- * que disputam o lock, eliminando starvation estrutural do spinlock
- * simples (onde um core "azarado" pode perder a corrida indefinidamente
- * contra outro que fica re-tentando com mais frequencia). Cada solicitante
- * tira um numero (ticket) e espera sua vez (nowServing == meuTicket).
+ * Guarantees FIFO order of acquisition between the cores/threads
+ * competing for the lock, removing the structural starvation of the
+ * simple spinlock (where an "unlucky" core can lose the race forever
+ * to another that retries more often). Each requester
+ * takes a number (ticket) and waits for its turn (nowServing == myTicket).
  * @author Érick Radmann
  */
 class TicketLock {
 public:
     /**
-     * @brief Cria o lock livre.
+     * @brief Creates the lock unlocked.
      * @author Érick Radmann
      */
     TicketLock() : nextTicket(0), nowServing(0) {}
 
     /**
-     * @brief Retira um ticket e espera a vez.
+     * @brief Takes a ticket and waits for its turn.
      * @author Érick Radmann
      */
     void acquire() {
         u32 myTicket = atomicFetchAddTicket();
         while (nowServing != myTicket) {
-            /* espera ativa; em kernel real cederia a CPU aqui via yield */
+            /* busy wait: the callers hold it only for short sections */
         }
     }
 
     /**
-     * @brief Passa a vez ao proximo ticket.
+     * @brief Passes the turn to the next ticket.
      * @author Érick Radmann
      */
     void release() {
@@ -172,13 +172,13 @@ public:
 
 private:
     /**
-     * @brief Retira o proximo ticket.
-     * @return numero do ticket
+     * @brief Takes the next ticket.
+     * @return ticket number
      * @author Érick Radmann
      */
     u32 atomicFetchAddTicket() {
-        /* incremento atomico via loop de CAS (S32C1I) para ser SMP-safe
-           entre os dois cores fisicos */
+        /* atomic increment through a CAS loop (S32C1I), SMP-safe
+           between the two physical cores */
         u32 oldVal;
         u32 newVal;
         do {
@@ -189,11 +189,11 @@ private:
     }
 
     /**
-     * @brief Troca atomica de uma palavra.
-     * @param addr endereco da palavra
-     * @param expected valor esperado
-     * @param desired valor a gravar
-     * @return true se trocou
+     * @brief Atomic swap of a word.
+     * @param addr word address
+     * @param expected expected value
+     * @param desired value to store
+     * @return true if swapped
      * @author Érick Radmann
      */
     static bool compareAndSwap(volatile u32* addr, u32 expected, u32 desired) {

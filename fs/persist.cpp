@@ -1,10 +1,11 @@
 /**
  * @file persist.cpp
- * @brief Implementacao da copia dos arquivos (API documentada em persist.h).
+ * @brief File copy implementation (API documented in persist.h).
  * @author Érick Radmann
  */
 
 #include "persist.h"
+#include "crc32.h"
 #include "vfs.h"
 #include "flashDriver.h"
 #include "kernelHeap.h"
@@ -14,18 +15,18 @@ static const u32 slotAddress[2] = { 0x200000, 0x220000 };
 #define MAGIC 0x3153464Du /* "MFS1" */
 
 /**
- * @brief Cabecalho de uma area; gravado por ultimo.
+ * @brief Header of a slot; written last.
  * @author Érick Radmann
  */
 struct Header {
     u32 magic;
-    u32 sequence; /* a maior e a mais recente */
+    u32 sequence; /* the highest is the newest */
     u32 length;
-    u32 crc;      /* de sequence, length e do conteudo */
+    u32 crc;      /* of sequence, length and the contents */
 };
 
 /**
- * @brief Cabecalho de cada arquivo ou diretorio, seguido do caminho e dos dados.
+ * @brief Header of each file or directory, followed by the path and the data.
  * @author Érick Radmann
  */
 struct Record {
@@ -35,27 +36,10 @@ struct Record {
 };
 
 /**
- * @brief Atualiza um CRC-32.
- * @param crc valor anterior (comeca em 0)
- * @param data bytes
- * @param length quantidade de bytes
- * @return novo valor
- * @author Érick Radmann
- */
-static u32 crc32(u32 crc, const void* data, u32 length) {
-    crc = ~crc;
-    for (u32 i = 0; i < length; i++) {
-        crc ^= ((const u8*)data)[i];
-        for (u32 bit = 0; bit < 8; bit++) crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1)));
-    }
-    return ~crc;
-}
-
-/**
- * @brief CRC de uma area gravada.
- * @param slot area 0 ou 1
- * @param header cabecalho lido
- * @return CRC calculado
+ * @brief CRC of a written slot.
+ * @param slot slot 0 or 1
+ * @param header header already read
+ * @return computed CRC
  * @author Érick Radmann
  */
 static u32 slotCrc(u32 slot, const Header& header) {
@@ -70,9 +54,9 @@ static u32 slotCrc(u32 slot, const Header& header) {
 }
 
 /**
- * @brief Procura a copia valida mais recente.
- * @param header recebe o cabecalho
- * @return area, ou -1 se nenhuma for valida
+ * @brief Finds the newest valid copy.
+ * @param header receives the header
+ * @return slot, or -1 if none is valid
  * @author Érick Radmann
  */
 static s32 findLatest(Header* header) {
@@ -91,9 +75,9 @@ static s32 findLatest(Header* header) {
 }
 
 /**
- * @brief Informa se um no deve ser salvo.
- * @param node no do sistema de arquivos
- * @return true para arquivos e diretorios criados fora de /tmp
+ * @brief Tells whether a node must be saved.
+ * @param node file system node
+ * @return true for files and directories created outside /tmp
  * @author Érick Radmann
  */
 static bool shouldSave(const VfsNode* node) {
@@ -102,7 +86,7 @@ static bool shouldSave(const VfsNode* node) {
 }
 
 /**
- * @brief Gravacao sequencial que apaga cada setor ao entrar nele.
+ * @brief Sequential writer that erases each sector when it enters it.
  * @author Érick Radmann
  */
 struct Writer {
@@ -111,9 +95,9 @@ struct Writer {
     bool ok;
 
     /**
-     * @brief Grava bytes e atualiza o CRC.
+     * @brief Writes bytes and updates the CRC.
      * @param data bytes
-     * @param length quantidade de bytes
+     * @param length number of bytes
      * @author Érick Radmann
      */
     void put(const void* data, u32 length) {
@@ -152,7 +136,7 @@ Persist::Result Persist::save() {
     if (header.length > SLOT_BYTES - sizeof(Header)) return Result::TooBig;
 
     u32 slot = latest == 0 ? 1 : 0;
-    /* o primeiro setor guarda o cabecalho, gravado so no final */
+    /* the first sector holds the header, written only at the end */
     bool erased = FlashDriver::eraseSector(slotAddress[slot]);
     Writer writer = { slotAddress[slot] + sizeof(Header), crc32(0, &header.sequence, 8), erased };
     depth = 0;
@@ -189,7 +173,7 @@ bool Persist::load() {
         path[record.pathLength] = '\0';
         at += record.pathLength;
 
-        /* o diretorio pai vem sempre antes do filho */
+        /* a parent directory always comes before its children */
         u32 nameAt = record.pathLength;
         while (nameAt > 0 && path[nameAt - 1] != '/') nameAt--;
         VfsNode* node = Vfs::resolvePath(Vfs::getRoot(), path);

@@ -19,6 +19,11 @@ sucesso usando o toolchain oficial `xtensa-esp32-elf-gcc 12.2.0`.
   deslizantes do Xtensa).
 - **Spinlock + TicketLock** (`include/spinlock.h`) usando a instrucao
   atomica nativa `S32C1I` do Xtensa.
+- **CPU a 240 MHz** com o PLL ligado pelo proprio kernel
+  (`drivers/clockDriver.cpp`) e FPU disponivel em todas as threads.
+- **IA local**: o comando `ai` continua um texto com um modelo de linguagem
+  que roda no proprio chip (veja abaixo).
+- **Log de boot** com tempo e subsistema de cada linha; `dmesg` mostra de novo.
 - Heap allocator proprio (free-list, first-fit, coalescing) -
   `kernel/kernelHeap.cpp`.
 - VFS em memoria com diretorios, arquivos, paths relativos/absolutos -
@@ -84,6 +89,25 @@ estagio. A imagem cabe inteira na RAM, entao a propria ROM a carrega e
 executa: nao ha bootloader separado nem tabela de particoes. **Isso
 substitui o bootloader de qualquer projeto que ja esteja na placa.**
 
+## IA local
+
+```bash
+make flash-model     # uma vez: grava o modelo (290 KB) na flash, em 0x240000
+```
+
+```
+ai Once upon a time              # continua o texto; Ctrl+C interrompe
+ai -n 100 -t 0 The little dog    # ate 100 tokens, sempre a mesma resposta
+ai -t 80 -s 7 One day            # temperatura 0.80, semente 7
+```
+
+O modelo e o stories260K, de Andrej Karpathy
+([tinyllamas](https://huggingface.co/karpathy/tinyllamas), licenca MIT),
+convertido para 8 bits por `tools/convert-model.py`. Tem 260 mil parametros:
+escreve historias infantis curtas em ingles, cerca de 15 a 17 tokens por
+segundo. **Nao e um assistente**: nao responde perguntas nem entende portugues.
+Os pesos sao lidos da flash a cada token, porque nao cabem na RAM.
+
 ## SSH
 
 O servidor SSH roda na ESP32 e usa a porta USB como transporte. O programa
@@ -102,8 +126,8 @@ tools/morley-ssh.py --listen 0.0.0.0:2222                      # aceita a rede
 - As primitivas sao do [Monocypher](https://monocypher.org) 4.0.2
   (`third_party/`). O protocolo foi escrito para este projeto e **nao passou
   por auditoria externa**: nao exponha a internet.
-- `--setup` envia uma semente aleatoria, porque sem o PLL o gerador do chip
-  nao tem entropia garantida. Ela e trocada na flash antes de cada conexao.
+- `--setup` envia uma semente aleatoria, porque com o radio desligado o
+  gerador do chip nao tem entropia garantida. Ela e trocada na flash antes de cada conexao.
 - A chave do servidor e a semente ficam **sem cifra** na flash, e o console
   serial e root sem senha: quem tem acesso fisico controla a placa.
 - Use sempre `morley-ssh.py`, nao um repassador generico como `socat`: ele
@@ -111,10 +135,10 @@ tools/morley-ssh.py --listen 0.0.0.0:2222                      # aceita a rede
 
 ## Estado em hardware real
 
-Testado num DevKit V1 (ESP32-D0WD-V3 rev 3.1), carregado na RAM: boot,
+Testado num DevKit V1 (ESP32-D0WD-V3 rev 3.1), a 240 MHz: boot,
 shell via UART, tick de 1000 Hz nos dois cores (TG0 no core 0, TG1 no
 core 1), threads preemptivas nos dois cores, GPIO, boot pela
-flash, arquivos na flash e SSH.
+flash, arquivos na flash, SSH e o modelo de linguagem.
 
 ## Limitacoes conhecidas / proximos passos
 

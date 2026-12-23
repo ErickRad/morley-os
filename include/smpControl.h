@@ -1,6 +1,6 @@
 /**
  * @file smpControl.h
- * @brief Controle do segundo nucleo.
+ * @brief Control of the second core.
  * @author Érick Radmann
  */
 
@@ -9,17 +9,17 @@
 #include "kernelTypes.h"
 
 /**
- * @brief Liga o APP_CPU.
+ * @brief Turns on the APP_CPU.
  * @author Érick Radmann
  */
 class SmpControl {
 public:
     /**
-     * @brief Acorda o core 1.
+     * @brief Wakes up core 1.
      *
-     * libera o APP_CPU (core 1) para comecar a executar a partir do
-     * _resetVector, da mesma forma que o ROM bootloader fez com o
-     * PRO_CPU. Deve ser chamado apenas pelo core 0, uma unica vez.
+     * releases the APP_CPU (core 1) to start running from
+     * _resetVector, just as the ROM bootloader did with the
+     * PRO_CPU. Must be called only by core 0, and only once.
      * @author Érick Radmann
      */
     static void wakeAppCpu();

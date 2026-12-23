@@ -1,6 +1,6 @@
 /**
  * @file sha256.cpp
- * @brief Implementacao de SHA-256 (API documentada em sha256.h).
+ * @brief SHA-256 implementation (API documented in sha256.h).
  * @author Érick Radmann
  */
 
@@ -22,10 +22,10 @@ static const u32 initialState[8] = {
 };
 
 /**
- * @brief Rotacao para a direita.
- * @param x valor
- * @param n quantidade de bits
- * @return valor rotacionado
+ * @brief Rotates right.
+ * @param x value
+ * @param n number of bits
+ * @return rotated value
  * @author Érick Radmann
  */
 static inline u32 rotr(u32 x, u32 n) {

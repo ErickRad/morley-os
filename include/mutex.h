@@ -1,6 +1,6 @@
 /**
  * @file mutex.h
- * @brief Mutex justo (FIFO) por tickets.
+ * @brief Fair (FIFO) ticket mutex.
  * @author Érick Radmann
  */
 
@@ -10,27 +10,27 @@
 #include "spinlock.h"
 
 /**
- * @brief Mutex por tickets.
+ * @brief Ticket mutex.
  *
- * Mutex baseado em TicketLock para garantir anti-starvation
- * - Threads adquirem um "ticket" (número sequencial)
- * - Aguardam sua vez de forma justa (FIFO)
- * - Ideal para contentions mais altas, sem busy-wait tão agressivo
+ * Based on a ticket lock, so no thread starves
+ * - Threads take a "ticket" (sequential number)
+ * - They wait for their turn in order (FIFO)
+ * - Better under high contention, with less aggressive busy waiting
  * @author Érick Radmann
  */
 class Mutex {
 public:
     /**
-     * @brief Cria o mutex livre.
+     * @brief Creates the mutex unlocked.
      * @author Érick Radmann
      */
     Mutex() : nextTicket(0), nowServing(0), ownerThreadId(0) {}
 
     /**
-     * @brief Adquire o mutex, esperando a vez.
+     * @brief Acquires the mutex, waiting for its turn.
      *
-     * Adquire o mutex - espera sua vez se outro thread possui
-     * @param threadId id da thread
+     * Waits while another thread owns it
+     * @param threadId thread id
      * @author Érick Radmann
      */
     void acquire(u32 threadId = 0) {
@@ -42,11 +42,11 @@ public:
     }
 
     /**
-     * @brief Tenta adquirir sem esperar.
+     * @brief Tries to acquire without waiting.
      *
-     * Tenta adquirir sem bloquear - retorna true se sucesso
-     * @param threadId id da thread
-     * @return true se conseguiu
+     * Never blocks
+     * @param threadId thread id
+     * @return true if acquired
      * @author Érick Radmann
      */
     bool tryAcquire(u32 threadId = 0) {
@@ -62,9 +62,9 @@ public:
     }
 
     /**
-     * @brief Libera o mutex para o proximo ticket.
+     * @brief Releases the mutex to the next ticket.
      *
-     * Libera o mutex - incrementa o número de atendimento
+     * Increments the serving number
      * @author Érick Radmann
      */
     void release() {
@@ -73,10 +73,10 @@ public:
     }
 
     /**
-     * @brief Informa se o mutex esta ocupado.
+     * @brief Tells whether the mutex is busy.
      *
-     * Retorna true se o mutex está disponível
-     * @return true se ha dono ou fila
+     * Counts both the owner and waiting threads
+     * @return true if there is an owner or a queue
      * @author Érick Radmann
      */
     bool isLocked() const {
@@ -85,10 +85,10 @@ public:
 
 private:
     /**
-     * @brief Retira o proximo ticket.
+     * @brief Takes the next ticket.
      *
-     * Incremento atômico do próximo ticket via CAS
-     * @return numero do ticket
+     * Atomic increment of the next ticket through CAS
+     * @return ticket number
      * @author Érick Radmann
      */
     u32 atomicFetchAddTicket() {
@@ -102,34 +102,34 @@ private:
     }
 
     /**
-     * @brief Troca atomica de um ticket.
-     * @param addr endereco da palavra
-     * @param expected valor esperado
-     * @param desired valor a gravar
-     * @return true se o valor era o esperado
+     * @brief Atomic swap of a ticket.
+     * @param addr word address
+     * @param expected expected value
+     * @param desired value to store
+     * @return true if the word held the expected value
      * @author Érick Radmann
      */
     static bool compareAndSwapTicket(volatile u32* addr, u32 expected, u32 desired) {
         return casWordAsm(addr, expected, desired) != 0;
     }
 
-    volatile u32 nextTicket;     /* Próximo ticket a ser distribuído */
-    volatile u32 nowServing;     /* Ticket sendo atendido */
-    volatile u32 ownerThreadId;  /* ID da thread que possui o mutex */
+    volatile u32 nextTicket;     /* Next ticket to hand out */
+    volatile u32 nowServing;     /* Ticket being served */
+    volatile u32 ownerThreadId;  /* Id of the thread that owns the mutex */
 };
 
 /**
- * @brief Guarda RAII: adquire no construtor e libera no destrutor.
+ * @brief RAII guard: acquires in the constructor and releases in the destructor.
  *
- * Guard RAII para Mutex - garante liberação mesmo com exceção
+ * Releases the mutex on every way out of the scope
  * @author Érick Radmann
  */
 class MutexGuard {
 public:
     /**
-     * @brief Adquire o mutex.
-     * @param mutexRef mutex a adquirir
-     * @param threadId id da thread
+     * @brief Acquires the mutex.
+     * @param mutexRef mutex to acquire
+     * @param threadId thread id
      * @author Érick Radmann
      */
     explicit MutexGuard(Mutex& mutexRef, u32 threadId = 0) 
@@ -139,7 +139,7 @@ public:
     }
 
     /**
-     * @brief Libera o mutex, se ainda for o dono.
+     * @brief Releases the mutex, if still the owner.
      * @author Érick Radmann
      */
     ~MutexGuard() {
@@ -148,15 +148,15 @@ public:
         }
     }
 
-    /* Desabilita cópia */
+    /* Copying disabled */
     MutexGuard(const MutexGuard&) = delete;
     MutexGuard& operator=(const MutexGuard&) = delete;
 
     /**
-     * @brief Transfere a posse para outra guarda.
+     * @brief Transfers ownership to another guard.
      *
-     * Move permitido
-     * @param other guarda de origem, que deixa de liberar o mutex
+     * Moving allowed
+     * @param other source guard, which no longer releases the mutex
      * @author Érick Radmann
      */
     MutexGuard(MutexGuard&& other) noexcept : mutex(other.mutex), acquired(other.acquired) {

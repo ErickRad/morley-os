@@ -1,13 +1,13 @@
 /**
  * @file gpioDriver.cpp
- * @brief Implementacao do driver de GPIO (API documentada em gpioDriver.h).
+ * @brief GPIO driver implementation (API documented in gpioDriver.h).
  * @author Érick Radmann
  */
 
 #include "gpioDriver.h"
 #include "hwRegs.h"
 
-/* offset do registrador IO_MUX de cada GPIO (io_mux_reg.h do ESP-IDF); 0 = nao usar */
+/* IO_MUX register offset of each GPIO (io_mux_reg.h from ESP-IDF); 0 = do not use */
 static const u8 ioMuxOffset[40] = {
     0x44, 0,    0x40, 0,    0x48, 0x6C, 0,    0,    0,    0,
     0,    0,    0x34, 0x38, 0x30, 0x3C, 0x4C, 0x50, 0x70, 0x74,
@@ -20,7 +20,7 @@ static const u8 ioMuxOffset[40] = {
 #define IO_MUX_INPUT_EN    (1u << 9)
 #define IO_MUX_DRIVE_20MA  (2u << 10)
 #define IO_MUX_FUNC_GPIO   (2u << 12)
-#define OUT_SEL_GPIO       (256u | (1u << 10)) /* saida e enable vindos dos registradores GPIO */
+#define OUT_SEL_GPIO       (256u | (1u << 10)) /* output and enable come from the GPIO registers */
 
 bool GpioDriver::isUsable(u32 pin) {
     return pin < 40 && ioMuxOffset[pin] != 0;
@@ -30,7 +30,7 @@ bool GpioDriver::isOutputCapable(u32 pin) {
     return isUsable(pin) && pin < 34;
 }
 
-/* shortcut: os demais pinos usam o pull do bloco RTC_IO, adicionar quando precisar */
+/* shortcut: the other pins use the RTC_IO block pulls, add when needed */
 bool GpioDriver::isPullCapable(u32 pin) {
     return pin == 5 || (pin >= 16 && pin <= 23 && isUsable(pin));
 }
@@ -45,14 +45,14 @@ void GpioDriver::setInput(u32 pin, Pull pull) {
 
 void GpioDriver::write(u32 pin, bool high) {
     u32 bit = 1u << (pin & 31);
-    /* nivel antes do enable, para nao gerar pulso ao virar saida */
+    /* level before enable, so switching to output makes no pulse */
     if (pin < 32) {
         writeReg32(high ? GPIO_OUT_W1TS_REG : GPIO_OUT_W1TC_REG, bit);
     } else {
         writeReg32(high ? GPIO_OUT1_W1TS_REG : GPIO_OUT1_W1TC_REG, bit);
     }
     writeReg32(GPIO_FUNC_OUT_SEL_CFG_REG(pin), OUT_SEL_GPIO);
-    /* INPUT_EN permite ler de volta o nivel real do pino */
+    /* INPUT_EN allows reading back the real pin level */
     writeReg32(DR_REG_IO_MUX_BASE + ioMuxOffset[pin],
                IO_MUX_FUNC_GPIO | IO_MUX_DRIVE_20MA | IO_MUX_INPUT_EN);
     writeReg32(pin < 32 ? GPIO_ENABLE_W1TS_REG : GPIO_ENABLE1_W1TS_REG, bit);

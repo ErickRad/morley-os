@@ -1,6 +1,6 @@
 /**
  * @file flashDriver.cpp
- * @brief Implementacao do driver da flash (API documentada em flashDriver.h).
+ * @brief Flash driver implementation (API documented in flashDriver.h).
  * @author Érick Radmann
  */
 
@@ -8,7 +8,7 @@
 #include "hwRegs.h"
 #include "scheduler.h"
 
-/* registradores do SPI1 (spi_reg.h do ESP-IDF) */
+/* SPI1 registers (spi_reg.h from ESP-IDF) */
 #define SPI1_BASE       0x3FF42000
 #define SPI_CMD         (SPI1_BASE + 0x00)
 #define SPI_ADDR        (SPI1_BASE + 0x04)
@@ -29,9 +29,11 @@
 #define SPI_USER_ADDR   (1u << 30)
 #define SPI_USER_MISO   (1u << 28)
 #define SPI_USER_MOSI   (1u << 27)
-#define SPI_USER_CS     (3u << 4)   /* CS_SETUP e CS_HOLD */
+#define SPI_USER_CS     (3u << 4)   /* CS_SETUP and CS_HOLD */
 
-#define FLASH_READ      0x03
+#define FLASH_READ      0x3B        /* fast read, dual output: 8 dummy cycles */
+#define SPI_CTRL_DUAL   ((1u << 13) | (1u << 14)) /* FASTRD_MODE and FREAD_DUAL */
+#define SPI_USER_DUMMY  (1u << 29)
 #define FLASH_WRITE_EN  0x06
 #define FLASH_STATUS    0x05
 #define FLASH_PROGRAM   0x02
@@ -43,19 +45,19 @@
 static constexpr u32 NO_ADDRESS = 0xFFFFFFFF;
 
 /**
- * @brief Executa um comando SPI.
- * @param command codigo do comando
- * @param address endereco, ou NO_ADDRESS
- * @param out bytes a enviar, ou nullptr
- * @param in destino da leitura, ou nullptr
- * @param length bytes a enviar ou ler (ate 64)
+ * @brief Runs one SPI command.
+ * @param command command code
+ * @param address address, or NO_ADDRESS
+ * @param out bytes to send, or nullptr
+ * @param in where to store the bytes read, or nullptr
+ * @param length bytes to send or read (up to 64)
  * @author Érick Radmann
  */
 static void transfer(u32 command, u32 address, const u8* out, u8* in, u32 length) {
     u32 user = SPI_USER_CMD | SPI_USER_CS;
     if (address != NO_ADDRESS) {
         user |= SPI_USER_ADDR;
-        writeReg32(SPI_ADDR, address << 8); /* 24 bits, alinhados a esquerda */
+        writeReg32(SPI_ADDR, address << 8); /* 24 bits, left aligned */
         writeReg32(SPI_USER1, 23u << 26);
     }
     if (out != nullptr) {
@@ -82,8 +84,8 @@ static void transfer(u32 command, u32 address, const u8* out, u8* in, u32 length
 }
 
 /**
- * @brief Espera a flash terminar de gravar ou apagar.
- * @return false depois de 3 segundos
+ * @brief Waits for the flash to finish writing or erasing.
+ * @return false after 3 seconds
  * @author Érick Radmann
  */
 static bool waitIdle() {
@@ -96,8 +98,14 @@ static bool waitIdle() {
     return false;
 }
 
+static u32 capacity = 0;
+
+u32 FlashDriver::sizeBytes() {
+    return capacity;
+}
+
 bool FlashDriver::init() {
-    /* GPIO6-11 na funcao 1 (SPI da flash), com entrada e pull-up */
+    /* GPIO6-11 on function 1 (flash SPI), with input and pull-up */
     static const u8 pads[] = { 0x60, 0x64, 0x68, 0x54, 0x58, 0x5C };
     for (u8 pad : pads) {
         writeReg32(DR_REG_IO_MUX_BASE + pad, (1u << 12) | (2u << 10) | (1u << 9) | (1u << 8));
@@ -105,23 +113,40 @@ bool FlashDriver::init() {
     while (readReg32(SPI_CMD) != 0) {
     }
     writeReg32(SPI_SLAVE, 0);
-    writeReg32(SPI_CTRL, SPI_CTRL_WP);                      /* 1 bit por clock */
-    writeReg32(SPI_CLOCK, (3u << 12) | (1u << 6) | 3u);     /* APB / 4 */
-    writeReg32(SPI_PIN, (1u << 1) | (1u << 2));             /* so CS0 */
+    writeReg32(SPI_CTRL, SPI_CTRL_WP);                      /* 1 bit per clock */
+    writeReg32(SPI_CLOCK, (1u << 12) | 1u);                 /* APB / 2 = 40 MHz */
+    writeReg32(SPI_PIN, (1u << 1) | (1u << 2));             /* CS0 only */
 
     u8 id[3];
     transfer(FLASH_ID, NO_ADDRESS, nullptr, id, 3);
-    return id[0] != 0x00 && id[0] != 0xFF && id[2] >= 0x16; /* 2^0x16 = 4 MB */
+    bool ok = id[0] != 0x00 && id[0] != 0xFF && id[2] >= 0x16 && id[2] < 0x20; /* 2^0x16 = 4 MB */
+    capacity = ok ? 1u << id[2] : 0;
+    return ok;
 }
 
 void FlashDriver::read(u32 address, u8* out, u32 length) {
+    writeReg32(SPI_CTRL, SPI_CTRL_WP | SPI_CTRL_DUAL);
+    writeReg32(SPI_USER1, (23u << 26) | 7u);
+    writeReg32(SPI_USER2, (7u << 28) | FLASH_READ);
+    writeReg32(SPI_USER, SPI_USER_CMD | SPI_USER_CS | SPI_USER_ADDR | SPI_USER_DUMMY | SPI_USER_MISO);
+    writeReg32(SPI_MISO_DLEN, FIFO_BYTES * 8 - 1);
     while (length > 0) {
         u32 n = length < FIFO_BYTES ? length : FIFO_BYTES;
-        transfer(FLASH_READ, address, nullptr, out, n);
+        if (n < FIFO_BYTES) writeReg32(SPI_MISO_DLEN, n * 8 - 1);
+        writeReg32(SPI_ADDR, address << 8);
+        writeReg32(SPI_CMD, SPI_USR_START);
+        while (readReg32(SPI_CMD) & SPI_USR_START) {
+        }
+        if (((u32)out & 3) == 0 && (n & 3) == 0) {
+            for (u32 i = 0; i < n; i += 4) *(u32*)(out + i) = readReg32(SPI_W0 + i);
+        } else {
+            for (u32 i = 0; i < n; i++) out[i] = (u8)(readReg32(SPI_W0 + (i & ~3u)) >> (8 * (i & 3)));
+        }
         address += n;
         out += n;
         length -= n;
     }
+    writeReg32(SPI_CTRL, SPI_CTRL_WP);
 }
 
 bool FlashDriver::eraseSector(u32 address) {
@@ -132,7 +157,7 @@ bool FlashDriver::eraseSector(u32 address) {
 
 bool FlashDriver::write(u32 address, const u8* data, u32 length) {
     while (length > 0) {
-        /* uma gravacao nao pode cruzar o limite da pagina */
+        /* one write cannot cross a page boundary */
         u32 n = PAGE_BYTES - address % PAGE_BYTES;
         if (n > FIFO_BYTES) n = FIFO_BYTES;
         if (n > length) n = length;
