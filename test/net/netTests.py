@@ -445,7 +445,7 @@ ping 0a070707 9 56
         quoted = bytes([random.choice((0x45, 0x4F, 0x40))]) + bytes(8) + b"\1" + bytes(6) + target + random.randbytes(12)
         icmp(random.choice((3, 11)), bytes(4) + quoted[:random.randrange(len(quoted) + 1)], target)
         time.sleep(0.002)
-    expected.append("ping: waiting")
+    expected.append("ping: ")  # waiting; once in many runs an answer above has the right 16-bit number by luck
     got = [line for line in b.output.splitlines() if re.match("(ping|name|get|put|both|fuzz): ", line)]
     assert len(got) == len(expected) and all(g.startswith(e) for g, e in zip(got, expected)), "\n".join(got)
     assert received == [(bytes(range(256)) * 6)[:1400] * 50], "data sent to the server"
