@@ -45,6 +45,13 @@ int main() {
     u8* all = kernelHeapAlloc(98304 - 100, 4); /* without other room, even those places are used */
     assert(all != nullptr && !kernelHeapTake(&places[0]));
     kernelHeapFree(all);
+    /* another region right after the first one, except for a hole: no block may cross it */
+    u8* other = (u8*)mmap(nullptr, 65536, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
+    kernelHeapAdd(other, 65536);
+    assert(kernelHeapAlloc(98304, 4) == nullptr);
+    u8 *lower = kernelHeapAlloc(98304 - 100, 4), *upper = kernelHeapAlloc(65536 - 100, 4);
+    assert(lower != nullptr && upper > other && upper < other + 65536 && !kernelHeapResize(lower, 98304 + 1000));
+    kernelHeapFree(lower), kernelHeapFree(upper);
     u32 empty = kernelHeapFreeBytes(), moved = 0, resized = 0;
     struct { u8* p; u32 size; u8 mark; } blocks[40] = {};
     for (u32 i = 0; i < 300000; i++) {

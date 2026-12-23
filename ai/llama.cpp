@@ -51,9 +51,9 @@ struct CachedVector {
     s8 values[MAX_KV_DIM];
 };
 
-/* upper DRAM, used only by the ROM during boot; not cleared at startup */
-__attribute__((section(".dram2"))) static CachedVector keyCache[MAX_LAYERS][MAX_CONTEXT];
-__attribute__((section(".dram2"))) static CachedVector valueCache[MAX_LAYERS][MAX_CONTEXT];
+/* one block for each layer, only during a generation: large pieces may be missing when other tasks run */
+static CachedVector* keyCache[MAX_LAYERS];
+static CachedVector* valueCache[MAX_LAYERS];
 
 /**
  * @brief Working memory, allocated for the duration of one generation.
@@ -457,6 +457,21 @@ static const char* load() {
     return nullptr;
 }
 
+/**
+ * @brief Allocates the caches.
+ * @param positions tokens that they must hold
+ * @return false if there is no room; what was allocated must still be freed
+ * @author Érick Radmann
+ */
+static bool allocateCaches(u32 positions) {
+    for (u32 layer = 0; layer < model.layers; layer++) {
+        keyCache[layer] = (CachedVector*)kernelHeapAlloc(2 * positions * sizeof(CachedVector), 4);
+        if (keyCache[layer] == nullptr) return false;
+        valueCache[layer] = keyCache[layer] + positions;
+    }
+    return true;
+}
+
 const char* Llama::generate(const char* prompt, const Options& options, EmitFn emit, Stats* stats) {
     *stats = {};
     w = (Workspace*)kernelHeapAlloc(sizeof(Workspace), 4);
@@ -464,11 +479,13 @@ const char* Llama::generate(const char* prompt, const Options& options, EmitFn e
     const char* problem = load();
     u32 promptLength = problem == nullptr ? tokenizePrompt(prompt) : 0;
     if (problem == nullptr && promptLength == 0) problem = "prompt too long";
+    u32 positions = options.maxTokens < model.context - promptLength ? promptLength + options.maxTokens : model.context;
+    if (problem == nullptr && !allocateCaches(positions)) problem = "not enough memory";
     if (problem == nullptr) {
         u32 random = options.seed != 0 ? options.seed : 1;
         u32 token = TOKEN_BEGIN;
         u32 start = ClockDriver::micros();
-        for (u32 position = 0; position < model.context; position++) {
+        for (u32 position = 0; position < positions; position++) {
             bool inPrompt = position + 1 < promptLength;
             forward(token, position, !inPrompt);
                         u32 next = inPrompt ? w->prompt[position + 1] : sample(options.temperature, &random);
@@ -481,6 +498,10 @@ const char* Llama::generate(const char* prompt, const Options& options, EmitFn e
             if (!inPrompt && ++stats->tokens >= options.maxTokens) break;
         }
         stats->microseconds = ClockDriver::micros() - start;
+    }
+    for (CachedVector*& keys : keyCache) {
+        kernelHeapFree((u8*)keys);
+        keys = nullptr;
     }
     kernelHeapFree((u8*)w);
     w = nullptr;

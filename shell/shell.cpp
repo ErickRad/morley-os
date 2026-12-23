@@ -1043,7 +1043,7 @@ static void cmdEcho(u32 argc, char* argv[]) {
 static void cmdDf(u32, char*[]) {
     out("Files and directories: ");
     outU32(Vfs::usedNodes());
-    outField(" of ", MAX_DIR_ENTRIES * 4, "");
+    outChar('\n');
     readMeminfo(0);
     outLine("Use 'sync' to save to flash; otherwise files are lost at reset.");
 }
@@ -1568,7 +1568,7 @@ static void cmdWifi(u32 argc, char* argv[]) {
     if (Station::state() != Station::State::Off && Station::state() != Station::State::Failed) {
         return fail("wifi", "the radio is in use; run wifi leave first");
     }
-    static Wifi::Network networks[24];
+    Wifi::Network networks[24];
     u32 count = 0;
     const char* problem = Wifi::scan(networks, sizeof(networks) / sizeof(networks[0]), &count);
     if (problem != nullptr) return fail("wifi", problem);
@@ -2267,7 +2267,7 @@ void Shell::init() {
 
     VfsNode* bin = Vfs::resolvePath(root, "/bin");
     for (u32 i = commandCount; i > 0; i--) {
-        if (commands[i - 1].run != nullptr) Vfs::createDevice(bin, commands[i - 1].name, readBin, nullptr, i - 1);
+        if (commands[i - 1].run != nullptr) Vfs::createDevice(bin, commands[i - 1].name, readBin, nullptr, (u16)(i - 1));
     }
 
     VfsNode* proc = Vfs::resolvePath(root, "/proc");
@@ -2281,13 +2281,15 @@ void Shell::init() {
     Vfs::createDevice(dev, "null", readNull, writeNull, 0);
     Vfs::createDevice(dev, "random", readRandom, nullptr, 0);
     Vfs::createDevice(dev, "led", readGpio, writeGpio, StatusLed::PIN);
+    static const char gpioNames[40][7] = {
+        "gpio0", "gpio1", "gpio2", "gpio3", "gpio4", "gpio5", "gpio6", "gpio7", "gpio8", "gpio9",
+        "gpio10", "gpio11", "gpio12", "gpio13", "gpio14", "gpio15", "gpio16", "gpio17", "gpio18", "gpio19",
+        "gpio20", "gpio21", "gpio22", "gpio23", "gpio24", "gpio25", "gpio26", "gpio27", "gpio28", "gpio29",
+        "gpio30", "gpio31", "gpio32", "gpio33", "gpio34", "gpio35", "gpio36", "gpio37", "gpio38", "gpio39",
+    };
     for (u32 pin = 40; pin > 0; pin--) {
         if (!GpioDriver::isUsable(pin - 1)) continue;
-        char name[] = "gpio\0\0";
-        u32 n = 4;
-        if (pin - 1 >= 10) name[n++] = (char)('0' + (pin - 1) / 10);
-        name[n] = (char)('0' + (pin - 1) % 10);
-        Vfs::createDevice(dev, name, readGpio, writeGpio, pin - 1);
+        Vfs::createDevice(dev, gpioNames[pin - 1], readGpio, writeGpio, (u16)(pin - 1));
     }
 
     for (VfsNode* n = bin->firstChild; n != nullptr; n = n->nextSibling) n->mode = 0555;

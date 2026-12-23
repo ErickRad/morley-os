@@ -654,7 +654,7 @@ void cmdBluetooth(u32 argc, char* argv[]) {
     }
     if (argc != 2 || !strEqual(argv[1], "scan")) return fail("bluetooth", "usage: bluetooth on | off | status | scan");
     if (!Bluetooth::status().on) return fail("bluetooth", "it is off; run bluetooth on first");
-    static Bluetooth::Device devices[24];
+    Bluetooth::Device devices[24];
     u32 count = 0;
     problem = Bluetooth::scan(devices, sizeof(devices) / sizeof(devices[0]), &count, BLUETOOTH_SCAN_MS, pauseFor);
     if (problem != nullptr) return fail("bluetooth", problem);

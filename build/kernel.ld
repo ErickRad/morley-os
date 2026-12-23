@@ -80,6 +80,7 @@ SECTIONS
         *net/dns.o(.rodata .rodata.*)
         *net/bluetooth.o(.rodata .rodata.*)
         *drivers/i2cDriver.o(.rodata .rodata.*)
+        *monocypher*.o(.rodata .rodata.*)
         . = ALIGN(4);
     } > flash_const AT> flash_image
 
@@ -120,7 +121,7 @@ SECTIONS
     {
         _heapStart = .;
 
-        . += 0x1A000;
+        . += 0x24200;
 
         _heapEnd = .;
     } > dram_seg
@@ -212,14 +213,9 @@ SECTIONS
     } > dram_seg
 
 
-    /*
-     * Large buffers. Not loaded and not cleared at startup.
-     */
-    .dram2 (NOLOAD) :
-    {
-        *(.dram2)
-    } > dram2_seg
-
+    /* second part of the heap */
+    _upperHeapStart = ORIGIN(dram2_seg);
+    _upperHeapEnd = ORIGIN(dram2_seg) + LENGTH(dram2_seg);
 
     .dram3 (NOLOAD) :
     {

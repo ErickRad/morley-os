@@ -22,6 +22,13 @@ extern "C" {
      */
     void kernelHeapInit(u8* heapStart, u32 heapSize);
     /**
+     * @brief Adds another region, used when the previous ones have no room.
+     * @param start start of the region, multiple of 16
+     * @param size region size in bytes, multiple of 4
+     * @author Érick Radmann
+     */
+    void kernelHeapAdd(u8* start, u32 size);
+    /**
      * @brief Memory that some hardware needs at a fixed address.
      * @author Érick Radmann
      */

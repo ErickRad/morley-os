@@ -13,7 +13,7 @@
  * @brief Node types.
  * @author Érick Radmann
  */
-enum class VfsNodeType : u32 {
+enum class VfsNodeType : u8 {
     File = 0,
     Directory = 1,
     Device = 2      /* contents produced/consumed by functions (/dev, /proc, /bin) */
@@ -24,22 +24,24 @@ enum class VfsNodeType : u32 {
  * @author Érick Radmann
  */
 struct VfsNode {
-    char name[MAX_FILENAME_LEN];
-    VfsNodeType type;
+    const char* name;      /* Device: constant text; the others: memory of the heap */
     VfsNode* parent;
     VfsNode* firstChild;   /* if Directory: first child of the linked list */
     VfsNode* nextSibling;  /* next sibling in the parent directory's linked list */
 
-    /* file data (only if type == File) */
-    u8* dataBuffer;
-    u32 dataSize;
-    u32 dataCapacity;
+    u32 dataSize;          /* 0 if it is not a File */
+    /* the first of each pair is only for a File, the second only for a Device (nullptr = operation not supported) */
+    union {
+        u8* dataBuffer;
+        void (*readFn)(u32 arg);
+    };
+    union {
+        u32 dataCapacity;
+        bool (*writeFn)(u32 arg, const u8* data, u32 length);
+    };
+    u16 deviceArg;
 
-    /* Device only; nullptr = operation not supported */
-    void (*readFn)(u32 arg);
-    bool (*writeFn)(u32 arg, const u8* data, u32 length);
-    u32 deviceArg;
-
+    VfsNodeType type;
     bool builtin;          /* created at boot: cannot be removed or moved */
     u8 owner;              /* Vfs::ROOT or Vfs::MORLEY */
     u16 mode;              /* permissions, as in chmod: 0644 */
@@ -107,7 +109,7 @@ public:
     /**
      * @brief Creates a device.
      * @param parentDir parent directory
-     * @param name name
+     * @param name name, which must remain valid: it is not copied
      * @param readFn produces the contents, or nullptr
      * @param writeFn receives data, or nullptr
      * @param arg value passed to the functions
@@ -115,7 +117,7 @@ public:
      * @author Érick Radmann
      */
     static VfsNode* createDevice(VfsNode* parentDir, const char* name, void (*readFn)(u32),
-                                 bool (*writeFn)(u32, const u8*, u32), u32 arg);
+                                 bool (*writeFn)(u32, const u8*, u32), u16 arg);
 
     /**
      * @brief Validates a node name.
@@ -225,11 +227,12 @@ private:
      */
     static VfsNode* findChildByName(VfsNode* dir, const char* name);
     /**
-     * @brief Takes a free node from the pool.
-     * @return node, or nullptr if the pool is exhausted
+     * @brief Allocates an empty node, still outside the tree.
+     * @param type node type
+     * @return node, or nullptr if there is no memory
      * @author Érick Radmann
      */
-    static VfsNode* allocNode();
+    static VfsNode* allocNode(VfsNodeType type);
     /**
      * @brief Creates and links a node of any type.
      * @param parentDir parent directory
@@ -246,10 +249,7 @@ private:
      */
     static void unlink(VfsNode* node);
 
-    static VfsNode nodePool[MAX_DIR_ENTRIES * 4];
-    static u32 nodePoolUsed;
-    static VfsNode* freeNodes;  /* removed nodes, linked through nextSibling */
-    static u32 freeNodeCount;
+    static u32 nodeCount;
     static VfsNode* rootNode;
     static Spinlock vfsLock;
 };

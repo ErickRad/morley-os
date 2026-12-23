@@ -19,8 +19,6 @@ struct HeapBlockHeader {
 };
 
 static HeapBlockHeader* heapListHead = nullptr;
-static u8* heapRegionStart = nullptr;
-static u32 heapRegionSize = 0;
 static Spinlock heapLock;
 static u32 totalUsed = 0;
 
@@ -28,15 +26,31 @@ static u32 totalUsed = 0;
 #define HEAP_MIN_SPLIT_SIZE 32
 
 extern "C" void kernelHeapInit(u8* heapStart, u32 heapSize) {
-    heapRegionStart = heapStart;
-    heapRegionSize = heapSize;
-
     heapListHead = (HeapBlockHeader*)heapStart;
     heapListHead->size = heapSize - HEAP_HEADER_SIZE;
     heapListHead->isFree = true;
     heapListHead->next = nullptr;
     heapListHead->prev = nullptr;
     totalUsed = 0;
+}
+
+extern "C" void kernelHeapAdd(u8* start, u32 size) {
+    IrqSafeLockGuard guard(heapLock);
+    HeapBlockHeader* last = heapListHead;
+    while (last->next != nullptr) last = last->next;
+    HeapBlockHeader* block = (HeapBlockHeader*)start;
+    *block = { size - (u32)HEAP_HEADER_SIZE, true, nullptr, last };
+    last->next = block;
+}
+
+/**
+ * @brief Tells whether the next block is free and in the same region, right after this one.
+ * @param block heap block
+ * @return true if the two can become one
+ * @author Érick Radmann
+ */
+static bool canGrow(const HeapBlockHeader* block) {
+    return block->next != nullptr && block->next->isFree && (const u8*)block + HEAP_HEADER_SIZE + block->size == (const u8*)block->next;
 }
 
 /**
@@ -156,7 +170,7 @@ extern "C" u8* kernelHeapBorrow(u32 size) { return allocate(size, 4, 0); }
  * @author Érick Radmann
  */
 static void tryCoalesceWithNext(HeapBlockHeader* block) {
-    if (block->next != nullptr && block->next->isFree) {
+    if (canGrow(block)) {
         HeapBlockHeader* nextBlock = block->next;
         block->size += HEAP_HEADER_SIZE + nextBlock->size;
         block->next = nextBlock->next;
@@ -175,7 +189,7 @@ extern "C" bool kernelHeapResize(u8* ptr, u32 size) {
     while (block != nullptr && (block->isFree || ptr != (u8*)block + HEAP_HEADER_SIZE)) block = block->next;
     if (block == nullptr) return false;
     u32 before = block->size;
-    u32 available = before + (block->next != nullptr && block->next->isFree ? HEAP_HEADER_SIZE + block->next->size : 0);
+    u32 available = before + (canGrow(block) ? HEAP_HEADER_SIZE + block->next->size : 0);
     if (available < size) return false;
     tryCoalesceWithNext(block);
     split(block, size);

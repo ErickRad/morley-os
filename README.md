@@ -32,7 +32,7 @@ the kernel runs them from there.
   directly from flash through the cache (`kernel/programs.cpp`), so RAM only holds the
   kernel and the data of what is running. 1.7 MB is free for new commands.
 - Own heap allocator (free list, first fit, merging of free blocks) in
-  `kernel/kernelHeap.cpp`.
+  `kernel/kernelHeap.cpp`, over the 238 KB that the kernel does not use, in three regions.
 - In-memory file system with directories, files and relative or absolute paths
   in `fs/vfs.cpp`.
 - **Interactive shell on UART0** (115200 baud) with more than 120 commands, named and
@@ -146,8 +146,8 @@ nano start.sh; sh start.sh      # one command per line, # starts a comment
   ordinary user, and `exit` goes back.
 - `sed` replaces plain text (no regular expressions). The shell has no variables, no
   `*` in names, no `<` and no `&`; `blink` and `run` are the tasks for the background.
-- Files, downloads and command output live in RAM: about 70 KB in total,
-  or 34 KB with the Bluetooth on.
+- Files, downloads and command output live in RAM: about 205 KB in total,
+  or 170 KB with the Bluetooth on. `ai` takes up to 115 KB of it while it writes, less with a small `-n`.
 - PWM works on up to 4 pins at a time. The temperature of `sensors` is not calibrated.
 
 ## Local AI
@@ -223,7 +223,7 @@ ssh -o ProxyCommand="tools/morley-ssh.py --bluetooth" root@morley
 ```
 
 - **Wi-Fi and Bluetooth work at the same time.** They share one antenna: the Bluetooth has
-  priority and the Wi-Fi takes it only to transmit. The two together leave about 34 KB of
+  priority and the Wi-Fi takes it only to transmit. The two together leave about 170 KB of
   memory. It uses the same module as the Wi-Fi (`make flash-radio`). After a reboot the
   Bluetooth is off.
 - Connecting takes about 1.3 seconds and files come at about 40 KB/s. One PC at a time.

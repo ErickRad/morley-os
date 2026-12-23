@@ -7,10 +7,9 @@
 #include "vfs.h"
 #include "kernelHeap.h"
 
-VfsNode Vfs::nodePool[MAX_DIR_ENTRIES * 4];
-u32 Vfs::nodePoolUsed = 0;
-VfsNode* Vfs::freeNodes = nullptr;
-u32 Vfs::freeNodeCount = 0;
+#define DEVICES_PER_BLOCK 16u
+
+u32 Vfs::nodeCount = 0;
 VfsNode* Vfs::rootNode = nullptr;
 Spinlock Vfs::vfsLock;
 u8 Vfs::user = Vfs::ROOT;
@@ -64,16 +63,8 @@ static u32 stringLength(const char* s) {
 }
 
 void Vfs::init() {
-    nodePoolUsed = 0;
-    rootNode = allocNode();
-    copyStringBounded(rootNode->name, "/", MAX_FILENAME_LEN);
-    rootNode->type = VfsNodeType::Directory;
-    rootNode->parent = nullptr;
-    rootNode->firstChild = nullptr;
-    rootNode->nextSibling = nullptr;
-    rootNode->dataBuffer = nullptr;
-    rootNode->dataSize = 0;
-    rootNode->dataCapacity = 0;
+    rootNode = allocNode(VfsNodeType::Directory);
+    rootNode->name = "/";
     rootNode->builtin = true;
     rootNode->mode = 0755;
 }
@@ -82,17 +73,39 @@ VfsNode* Vfs::getRoot() {
     return rootNode;
 }
 
-VfsNode* Vfs::allocNode() {
-    if (freeNodes != nullptr) {
-        VfsNode* node = freeNodes;
-        freeNodes = node->nextSibling;
-        freeNodeCount--;
-        return node;
+VfsNode* Vfs::allocNode(VfsNodeType type) {
+    static VfsNode* block;
+    static u32 left;
+    VfsNode* node;
+    if (type != VfsNodeType::Device) {
+        node = (VfsNode*)kernelHeapAlloc(sizeof(VfsNode), 4);
+    } else {
+        /* devices are never removed: together they need a single heap header */
+        if (left == 0) {
+            block = (VfsNode*)kernelHeapAlloc(DEVICES_PER_BLOCK * sizeof(VfsNode), 4);
+            if (block == nullptr) return nullptr;
+            left = DEVICES_PER_BLOCK;
+        }
+        node = &block[--left];
     }
-    if (nodePoolUsed >= (MAX_DIR_ENTRIES * 4)) {
-        return nullptr;
-    }
-    return &nodePool[nodePoolUsed++];
+    if (node == nullptr) return nullptr;
+    *node = {};
+    node->type = type;
+    nodeCount++;
+    return node;
+}
+
+/**
+ * @brief Copies a name to the heap.
+ * @param name valid name
+ * @return copy, or nullptr if there is no memory
+ * @author Érick Radmann
+ */
+static const char* keepName(const char* name) {
+    u32 size = stringLength(name) + 1;
+    char* copy = (char*)kernelHeapAlloc(size, 4);
+    if (copy != nullptr) copyStringBounded(copy, name, size);
+    return copy;
 }
 
 VfsNode* Vfs::findChildByName(VfsNode* dir, const char* name) {
@@ -165,12 +178,15 @@ VfsNode* Vfs::createNode(VfsNode* parentDir, const char* name, VfsNodeType type)
     if (parentDir == nullptr || parentDir->type != VfsNodeType::Directory) return nullptr;
     if (!isValidName(name) || findChildByName(parentDir, name) != nullptr) return nullptr;
 
-    VfsNode* node = allocNode();
+    VfsNode* node = allocNode(type);
     if (node == nullptr) return nullptr;
 
-    *node = {};
-    copyStringBounded(node->name, name, MAX_FILENAME_LEN);
-    node->type = type;
+    node->name = type == VfsNodeType::Device ? name : keepName(name);
+    if (node->name == nullptr) {
+        kernelHeapFree((u8*)node);
+        nodeCount--;
+        return nullptr;
+    }
     node->owner = user;
     node->mode = type == VfsNodeType::Directory ? 0755 : 0644;
     node->parent = parentDir;
@@ -188,7 +204,7 @@ VfsNode* Vfs::createDirectory(VfsNode* parentDir, const char* name) {
 }
 
 VfsNode* Vfs::createDevice(VfsNode* parentDir, const char* name, void (*readFn)(u32),
-                           bool (*writeFn)(u32, const u8*, u32), u32 arg) {
+                           bool (*writeFn)(u32, const u8*, u32), u16 arg) {
     VfsNode* node = createNode(parentDir, name, VfsNodeType::Device);
     if (node == nullptr) return nullptr;
     node->readFn = readFn;
@@ -210,9 +226,9 @@ bool Vfs::removeNode(VfsNode* node) {
     if (node == nullptr || node->builtin || node->firstChild != nullptr) return false;
     unlink(node);
     kernelHeapFree(node->dataBuffer);
-    node->nextSibling = freeNodes;
-    freeNodes = node;
-    freeNodeCount++;
+    kernelHeapFree((u8*)node->name);
+    kernelHeapFree((u8*)node);
+    nodeCount--;
     return true;
 }
 
@@ -229,8 +245,11 @@ bool Vfs::moveNode(VfsNode* node, VfsNode* newParent, const char* newName) {
     if (node->builtin || newParent->type != VfsNodeType::Directory) return false;
     if (!isValidName(newName) || findChildByName(newParent, newName) != nullptr) return false;
     if (isInside(newParent, node)) return false; /* directory into itself */
+    const char* name = keepName(newName);
+    if (name == nullptr) return false;
     unlink(node);
-    copyStringBounded(node->name, newName, MAX_FILENAME_LEN);
+    kernelHeapFree((u8*)node->name);
+    node->name = name;
     node->parent = newParent;
     node->nextSibling = newParent->firstChild;
     newParent->firstChild = node;
@@ -251,7 +270,7 @@ VfsNode* Vfs::nextInTree(VfsNode* node, VfsNode* root, u32* depth) {
 }
 
 u32 Vfs::usedNodes() {
-    return nodePoolUsed - freeNodeCount;
+    return nodeCount;
 }
 
 s32 Vfs::writeFile(VfsNode* file, const u8* data, u32 length, bool append) {

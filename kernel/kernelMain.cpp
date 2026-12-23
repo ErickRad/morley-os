@@ -28,6 +28,7 @@ using Log = KernelLog::Line;
 extern "C" {
     extern u8 _heapStart;
     extern u8 _heapEnd;
+    extern u8 _upperHeapStart, _upperHeapEnd, _core1StackBottom, _core1StackTop;
     extern u8 _iramStart, _iramEnd, _rodataStart, _bssEnd;
 }
 
@@ -53,6 +54,7 @@ static void idleTaskCore0(void* arg) {
  */
 static void idleTaskCore1(void* arg) {
     (void)arg;
+    kernelHeapAdd(&_core1StackBottom, (u32)(&_core1StackTop - &_core1StackBottom)); /* only the boot used it */
     for (;;) {
         __asm__ volatile("waiti 0");
     }
@@ -94,7 +96,7 @@ extern "C" void kernelBootCore0() {
     kernelHeapInit(&_heapStart, heapSize);
     kernelHeapAvoid(BluetoothController::places, 3);
     Log("memory") << "kernel " << (u32)(&_bssEnd - &_rodataStart) / 1024 << " KB data, "
-                  << (u32)(&_iramEnd - &_iramStart) / 1024 << " KB code, heap " << heapSize / 1024 << " KB";
+                  << (u32)(&_iramEnd - &_iramStart) / 1024 << " KB code, heap " << (heapSize + (u32)(&_upperHeapEnd - &_upperHeapStart)) / 1024 << " KB";
 
     Scheduler::init();
     Log("sched") << "preemptive, " << MAX_THREADS << " slots, " << SCHEDULER_DEFAULT_TIMESLICE_TICKS << " ms time slice";
@@ -116,13 +118,15 @@ extern "C" void kernelBootCore0() {
     else Log("flash") << "no saved files";
 
     bool threadsOk = Scheduler::createThread("idle-core0", idleTaskCore0, nullptr, 0, 1024, CORE_PRO, true) > 0;
-    threadsOk = Scheduler::createThread("shell", &Shell::runLoop, nullptr, 10, 16384, CORE_PRO, true) > 0 && threadsOk;
+    threadsOk = Scheduler::createThread("shell", &Shell::runLoop, nullptr, 10, 10240, CORE_PRO, true) > 0 && threadsOk;
     if (!threadsOk) KernelLog::Line("sched", KernelLog::Level::Error) << "could not create the system threads";
 
     SmpControl::wakeAppCpu();
     u32 start = ClockDriver::micros();
     while (!appCpuReady && ClockDriver::micros() - start < 1000000u) {
     }
+    /* only now: the ROM uses the start of this memory while it starts core 1 */
+    kernelHeapAdd(&_upperHeapStart, (u32)(&_upperHeapEnd - &_upperHeapStart));
     if (appCpuReady) Log("smp") << "core 1 online";
     else KernelLog::Line("smp", KernelLog::Level::Warning) << "core 1 did not start, continuing on one core";
 
