@@ -21,7 +21,7 @@ public:
     struct Entry {
         u32 start;
         u32 setChannel;
-        u32 adjustPower;
+        u32 trackTemperature;
         u32 antenna;
         u32 bluetoothStart;
         u32 bluetoothStop;

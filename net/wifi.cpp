@@ -393,7 +393,7 @@ bool Wifi::transmit(u8* frame, u32 length) {
         }
         frame[1] |= FRAME_RETRY;
     }
-    if (count++ % 4 == 0) windowedCallAsm(RadioModule::entry().adjustPower, 0);
+    if (count++ % 4 == 0) windowedCallAsm(RadioModule::entry().trackTemperature, 0);
     return ok;
 }
 

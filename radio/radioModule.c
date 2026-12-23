@@ -33,7 +33,7 @@ void ic_enable_rx(void);
 void chip_v7_set_chan_nomac(uint8_t channel, uint8_t secondary);
 void disable_wifi_agc(void);
 void enable_wifi_agc(void);
-void tx_pwctrl_background(int unknown0, int unknown1);
+void wifi_track_pll_cap(void);
 void ets_delay_us(uint32_t microseconds);
 void force_wifi_mode(int stopBluetooth);
 void unforce_wifi_mode(void);
@@ -87,13 +87,16 @@ static int radioSetChannel(int channel) {
 }
 
 /**
- * @brief Corrects the transmit power, which drifts with temperature.
+ * @brief Corrects the PLL, which drifts with temperature.
+ *
+ * shortcut: the transmit power stays as calibrated at start, because the library's correction (tx_pwctrl_background)
+ * drifts away with this driver and transfers fall to 3 KB/s; revisit if the range drops when the chip is hot.
  * @return always 0
  * @author Érick Radmann
  */
-static int radioAdjustPower(int unused) {
+static int radioTrackTemperature(int unused) {
     (void)unused;
-    tx_pwctrl_background(1, 0);
+    wifi_track_pll_cap();
     return 0;
 }
 
@@ -117,12 +120,12 @@ static int radioAntenna(int toWifi) {
 __attribute__((section(".entry"), used)) const struct {
     int (*start)(void);
     int (*setChannel)(int channel);
-    int (*adjustPower)(int unused);
+    int (*trackTemperature)(int unused);
     int (*antenna)(int toWifi);
     int (*bluetoothStart)(const struct KernelServices* given);
     int (*bluetoothStop)(int unused);
     int (*bluetoothSend)(struct Packet* p);
-} radioEntry = { radioStart, radioSetChannel, radioAdjustPower, radioAntenna, bluetoothStart, bluetoothStop, bluetoothSend };
+} radioEntry = { radioStart, radioSetChannel, radioTrackTemperature, radioAntenna, bluetoothStart, bluetoothStop, bluetoothSend };
 
 /* Services the libraries expect from the operating system */
 
