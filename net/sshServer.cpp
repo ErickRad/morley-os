@@ -959,10 +959,10 @@ static const char* prepareKeys() {
     VfsNode* directory = Vfs::resolvePath(root, "/etc/ssh");
     VfsNode* seed = Vfs::resolvePath(root, "/etc/ssh/seed");
     if (seed == nullptr || seed->type != VfsNodeType::File || seed->dataSize < 32) {
-        return "falta a semente aleatoria: rode tools/morley-ssh.py --setup no PC";
+        return "no random seed: run tools/morley-ssh.py --setup on the PC";
     }
     if (Vfs::resolvePath(root, "/etc/ssh/authorized_keys") == nullptr) {
-        return "nenhuma chave autorizada: rode tools/morley-ssh.py --setup no PC";
+        return "no authorized key: run tools/morley-ssh.py --setup on the PC";
     }
 
     u8 next[32];
@@ -978,10 +978,10 @@ static const char* prepareKeys() {
         ok = ok && Vfs::writeFile(hostKey, secret, sizeof(secret), false) == (s32)sizeof(secret);
         crypto_wipe(secret, sizeof(secret));
     }
-    if (!ok || hostKey->type != VfsNodeType::File || hostKey->dataSize != 32) return "/etc/ssh/host_key invalido";
+    if (!ok || hostKey->type != VfsNodeType::File || hostKey->dataSize != 32) return "invalid /etc/ssh/host_key";
     /* the new seed must be in flash before use: reusing the old one
        after a reset could repeat keys */
-    if (Persist::save() != Persist::Result::Ok) return "nao foi possivel gravar a semente na flash";
+    if (Persist::save() != Persist::Result::Ok) return "could not save the seed to flash";
 
     u8 secret[32];
     copyBytes(secret, hostKey->dataBuffer, 32);

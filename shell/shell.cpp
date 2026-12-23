@@ -288,11 +288,11 @@ struct Text {
  */
 static bool loadNode(const char* cmd, VfsNode* node, Text* text) {
     if (node == nullptr) {
-        fail(cmd, "arquivo nao encontrado");
+        fail(cmd, "file not found");
         return false;
     }
     if (node->type == VfsNodeType::Directory) {
-        fail(cmd, "e um diretorio");
+        fail(cmd, "is a directory");
         return false;
     }
     if (node->type == VfsNodeType::File) {
@@ -300,7 +300,7 @@ static bool loadNode(const char* cmd, VfsNode* node, Text* text) {
         return true;
     }
     if (node->readFn == nullptr) {
-        fail(cmd, "dispositivo nao permite leitura");
+        fail(cmd, "device cannot be read");
         return false;
     }
     Capture local = {};
@@ -310,7 +310,7 @@ static bool loadNode(const char* cmd, VfsNode* node, Text* text) {
     capture = previous;
     if (local.outOfMemory) {
         kernelHeapFree(local.data);
-        fail(cmd, "sem memoria");
+        fail(cmd, "out of memory");
         return false;
     }
     *text = { local.data, local.length, local.data };
@@ -334,7 +334,7 @@ static bool loadInput(u32 argc, char* argv[], u32 index, Text* text) {
         *text = { pipeData, pipeLength, nullptr };
         return true;
     }
-    fail(argv[0], "falta o arquivo (veja 'help')");
+    fail(argv[0], "missing file (see 'help')");
     return false;
 }
 
@@ -356,13 +356,13 @@ static bool splitPath(const char* cmd, const char* path, VfsNode** parent, char*
     while (start > 0 && path[start - 1] != '/') start--;
 
     if (end - start >= MAX_FILENAME_LEN) {
-        fail(cmd, "nome longo demais (maximo 63 caracteres)");
+        fail(cmd, "name too long (63 characters at most)");
         return false;
     }
     for (u32 i = start; i < end; i++) name[i - start] = path[i];
     name[end - start] = '\0';
     if (!Vfs::isValidName(name)) {
-        fail(cmd, "nome invalido");
+        fail(cmd, "invalid name");
         return false;
     }
 
@@ -371,7 +371,7 @@ static bool splitPath(const char* cmd, const char* path, VfsNode** parent, char*
     dirPath[start] = '\0';
     *parent = Vfs::resolvePath(cwd, dirPath);
     if (*parent == nullptr || (*parent)->type != VfsNodeType::Directory) {
-        fail(cmd, "diretorio nao encontrado");
+        fail(cmd, "directory not found");
         return false;
     }
     return true;
@@ -390,7 +390,7 @@ static VfsNode* createAt(const char* cmd, const char* path, bool directory) {
     char name[MAX_FILENAME_LEN];
     if (!splitPath(cmd, path, &parent, name)) return nullptr;
     VfsNode* node = directory ? Vfs::createDirectory(parent, name) : Vfs::createFile(parent, name);
-    if (node == nullptr) fail(cmd, "ja existe ou limite de arquivos atingido");
+    if (node == nullptr) fail(cmd, "already exists or file limit reached");
     return node;
 }
 
@@ -409,18 +409,18 @@ static bool writePath(const char* cmd, const char* path, const u8* data, u32 len
     if (node == nullptr) node = createAt(cmd, path, false);
     if (node == nullptr) return false;
     if (node->type == VfsNodeType::Directory) {
-        fail(cmd, "e um diretorio");
+        fail(cmd, "is a directory");
         return false;
     }
     if (node->type == VfsNodeType::Device) {
         if (node->writeFn == nullptr || !node->writeFn(node->deviceArg, data, length)) {
-            fail(cmd, "escrita recusada pelo dispositivo");
+            fail(cmd, "write refused by the device");
             return false;
         }
         return true;
     }
     if (Vfs::writeFile(node, data, length, append) < 0) {
-        fail(cmd, "sem memoria, nada foi gravado");
+        fail(cmd, "out of memory, nothing was written");
         return false;
     }
     return true;
@@ -456,8 +456,8 @@ static void readUptime(u32) {
  * @author Érick Radmann
  */
 static void readMeminfo(u32) {
-    outField("Heap livre:  ", kernelHeapFreeBytes(), " bytes");
-    outField("Heap em uso: ", kernelHeapUsedBytes(), " bytes");
+    outField("Heap free:   ", kernelHeapFreeBytes(), " bytes");
+    outField("Heap in use: ", kernelHeapUsedBytes(), " bytes");
 }
 
 /**
@@ -465,8 +465,8 @@ static void readMeminfo(u32) {
  * @author Érick Radmann
  */
 static void readCpuinfo(u32) {
-    outLine("Modelo:  ESP32 (Xtensa LX6)");
-    outField("Nucleos: ", NUM_CORES, "");
+    outLine("Model:   ESP32 (Xtensa LX6)");
+    outField("Cores:   ", NUM_CORES, "");
     outField("Clock:   ", CPU_FREQ_HZ / 1000000u, " MHz");
 }
 
@@ -485,7 +485,7 @@ static void readVersion(u32) {
 static void readTasks(u32) {
     static const char* const stateNames[] = { "-", "READY", "RUNNING", "BLOCKED", "SLEEPING", "ZOMBIE" };
     static Thread t;
-    outLine("ID    NOME        ESTADO    PRIO  CORE  CPU(ms)");
+    outLine("ID    NAME        STATE     PRIO  CORE  CPU(ms)");
     for (u32 slot = 0; slot < MAX_THREADS; slot++) {
         if (!Scheduler::snapshotThread(slot, &t)) continue;
         outU32(t.threadId);
@@ -583,7 +583,7 @@ static void cmdHelp(u32, char*[]) {
         outPadded(commands[i].usage, 40);
         outLine(commands[i].description);
     }
-    outLine("Use '>' e '>>' para gravar em arquivo, '|' para encadear e aspas para manter espacos.");
+    outLine("Use '>' and '>>' to write to a file, '|' to chain commands and quotes to keep spaces.");
 }
 
 /**
@@ -592,7 +592,7 @@ static void cmdHelp(u32, char*[]) {
  * @author Érick Radmann
  */
 static void readBin(u32 index) {
-    out("uso: ");
+    out("usage: ");
     outLine(commands[index].usage);
     outLine(commands[index].description);
 }
@@ -605,7 +605,7 @@ static void readBin(u32 index) {
  */
 static void cmdLs(u32 argc, char* argv[]) {
     VfsNode* target = argc > 1 ? Vfs::resolvePath(cwd, argv[1]) : cwd;
-    if (target == nullptr) return fail("ls", "caminho nao encontrado");
+    if (target == nullptr) return fail("ls", "path not found");
 
     bool isDir = target->type == VfsNodeType::Directory;
     for (VfsNode* n = isDir ? target->firstChild : target; n != nullptr; n = isDir ? n->nextSibling : nullptr) {
@@ -628,7 +628,7 @@ static void cmdLs(u32 argc, char* argv[]) {
  */
 static void cmdTree(u32 argc, char* argv[]) {
     VfsNode* root = argc > 1 ? Vfs::resolvePath(cwd, argv[1]) : cwd;
-    if (root == nullptr) return fail("tree", "caminho nao encontrado");
+    if (root == nullptr) return fail("tree", "path not found");
     u32 depth = 0;
     for (VfsNode* n = root; n != nullptr; n = Vfs::nextInTree(n, root, &depth)) {
         for (u32 i = 0; i < depth; i++) out("  ");
@@ -645,7 +645,7 @@ static void cmdTree(u32 argc, char* argv[]) {
  */
 static void cmdFind(u32 argc, char* argv[]) {
     VfsNode* root = Vfs::resolvePath(cwd, argv[1]);
-    if (root == nullptr) return fail("find", "caminho nao encontrado");
+    if (root == nullptr) return fail("find", "path not found");
     u32 depth = 0;
     for (VfsNode* n = root; n != nullptr; n = Vfs::nextInTree(n, root, &depth)) {
         if (argc > 2 && !contains((const u8*)n->name, strLength(n->name), argv[2])) continue;
@@ -662,8 +662,8 @@ static void cmdFind(u32 argc, char* argv[]) {
  */
 static void cmdCd(u32 argc, char* argv[]) {
     VfsNode* target = argc > 1 && !strEqual(argv[1], "~") ? Vfs::resolvePath(cwd, argv[1]) : homeDir;
-    if (target == nullptr) return fail("cd", "caminho nao encontrado");
-    if (target->type != VfsNodeType::Directory) return fail("cd", "nao e um diretorio");
+    if (target == nullptr) return fail("cd", "path not found");
+    if (target->type != VfsNodeType::Directory) return fail("cd", "not a directory");
     cwd = target;
 }
 
@@ -706,24 +706,24 @@ static void cmdTouch(u32 argc, char* argv[]) {
  */
 static void cmdRm(u32 argc, char* argv[]) {
     bool recursive = strEqual(argv[1], "-r");
-    if (recursive && argc < 3) return fail("rm", "falta o nome");
+    if (recursive && argc < 3) return fail("rm", "missing name");
     for (u32 i = recursive ? 2 : 1; i < argc; i++) {
         VfsNode* node = Vfs::resolvePath(cwd, argv[i]);
         if (node == nullptr) {
-            fail("rm", "nao encontrado");
+            fail("rm", "not found");
         } else if (node->builtin) {
-            fail("rm", "faz parte do sistema, nao pode ser removido");
+            fail("rm", "part of the system, cannot be removed");
         } else if (Vfs::isInside(cwd, node)) {
-            fail("rm", "voce esta dentro deste diretorio");
+            fail("rm", "you are inside this directory");
         } else if (node->firstChild != nullptr && !recursive) {
-            fail("rm", "diretorio nao vazio (use rm -r)");
+            fail("rm", "directory not empty (use rm -r)");
         } else {
             /* always deletes the deepest leaf, until it reaches 'node' */
             for (bool done = false; !done;) {
                 VfsNode* leaf = node;
                 while (leaf->firstChild != nullptr) leaf = leaf->firstChild;
                 done = (leaf == node);
-                if (!Vfs::removeNode(leaf)) return fail("rm", "falha ao remover");
+                if (!Vfs::removeNode(leaf)) return fail("rm", "could not remove");
             }
         }
     }
@@ -736,9 +736,9 @@ static void cmdRm(u32 argc, char* argv[]) {
  */
 static void cmdRmdir(u32, char* argv[]) {
     VfsNode* node = Vfs::resolvePath(cwd, argv[1]);
-    if (node == nullptr || node->type != VfsNodeType::Directory) return fail("rmdir", "diretorio nao encontrado");
-    if (Vfs::isInside(cwd, node)) return fail("rmdir", "voce esta dentro deste diretorio");
-    if (!Vfs::removeNode(node)) fail("rmdir", "nao esta vazio ou faz parte do sistema");
+    if (node == nullptr || node->type != VfsNodeType::Directory) return fail("rmdir", "directory not found");
+    if (Vfs::isInside(cwd, node)) return fail("rmdir", "you are inside this directory");
+    if (!Vfs::removeNode(node)) fail("rmdir", "not empty or part of the system");
 }
 
 /**
@@ -757,14 +757,14 @@ static void cmdCp(u32, char* argv[]) {
         if (existing == nullptr) existing = Vfs::createFile(target, source->name);
         target = existing;
         if (target == nullptr || target->type != VfsNodeType::File) {
-            fail("cp", "nao foi possivel criar o destino");
+            fail("cp", "could not create the destination");
             ok = false;
         }
     }
     if (ok && target == source) {
-        fail("cp", "origem e destino sao o mesmo arquivo");
+        fail("cp", "source and destination are the same file");
     } else if (ok && target != nullptr && target->type == VfsNodeType::File) {
-        if (Vfs::writeFile(target, text.data, text.length, false) < 0) fail("cp", "sem memoria, nada foi gravado");
+        if (Vfs::writeFile(target, text.data, text.length, false) < 0) fail("cp", "out of memory, nothing was written");
     } else if (ok) {
         writePath("cp", argv[2], text.data, text.length, false);
     }
@@ -778,8 +778,8 @@ static void cmdCp(u32, char* argv[]) {
  */
 static void cmdMv(u32, char* argv[]) {
     VfsNode* node = Vfs::resolvePath(cwd, argv[1]);
-    if (node == nullptr) return fail("mv", "nao encontrado");
-    if (node->builtin) return fail("mv", "faz parte do sistema, nao pode ser movido");
+    if (node == nullptr) return fail("mv", "not found");
+    if (node->builtin) return fail("mv", "part of the system, cannot be moved");
 
     VfsNode* target = Vfs::resolvePath(cwd, argv[2]);
     VfsNode* parent;
@@ -795,10 +795,10 @@ static void cmdMv(u32, char* argv[]) {
     if (target == node) return;
     /* as in Unix, a file replaces a file */
     if (target != nullptr && (target->type != VfsNodeType::File || node->type != VfsNodeType::File)) {
-        return fail("mv", "destino ja existe");
+        return fail("mv", "destination already exists");
     }
     if (target != nullptr) Vfs::removeNode(target);
-    if (!Vfs::moveNode(node, parent, name)) fail("mv", "destino invalido");
+    if (!Vfs::moveNode(node, parent, name)) fail("mv", "invalid destination");
 }
 
 /**
@@ -838,7 +838,7 @@ static void cmdHead(u32 argc, char* argv[]) {
     u32 lines = 10;
     u32 fileArg = 1;
     if (argc > 1 && strEqual(argv[1], "-n")) {
-        if (argc < 3 || !parseU32(argv[2], &lines)) return fail("head", "numero de linhas invalido");
+        if (argc < 3 || !parseU32(argv[2], &lines)) return fail("head", "invalid number of lines");
         fileArg = 3;
     }
     Text text;
@@ -870,9 +870,9 @@ static void cmdWc(u32 argc, char* argv[]) {
         inWord = !space;
     }
     outU32(lines);
-    out(" linhas, ");
+    out(" lines, ");
     outU32(words);
-    outField(" palavras, ", text.length, " bytes");
+    outField(" words, ", text.length, " bytes");
     kernelHeapFree(text.owned);
 }
 
@@ -924,12 +924,12 @@ static void cmdHexdump(u32 argc, char* argv[]) {
  */
 static void cmdStat(u32, char* argv[]) {
     VfsNode* node = Vfs::resolvePath(cwd, argv[1]);
-    if (node == nullptr) return fail("stat", "nao encontrado");
-    out("Caminho: ");
+    if (node == nullptr) return fail("stat", "not found");
+    out("Path: ");
     outPath(node);
-    out("\nTipo:    ");
-    outLine(node->type == VfsNodeType::Directory ? "diretorio" : node->type == VfsNodeType::Device ? "dispositivo" : "arquivo");
-    outField("Tamanho: ", node->dataSize, " bytes");
+    out("\nType: ");
+    outLine(node->type == VfsNodeType::Directory ? "directory" : node->type == VfsNodeType::Device ? "device" : "file");
+    outField("Size: ", node->dataSize, " bytes");
 }
 
 /**
@@ -988,9 +988,9 @@ static void cmdEcho(u32 argc, char* argv[]) {
  * @author Érick Radmann
  */
 static void cmdDf(u32, char*[]) {
-    outField("Arquivos e diretorios: ", Vfs::usedNodes(), " de 256");
+    outField("Files and directories: ", Vfs::usedNodes(), " of 256");
     readMeminfo(0);
-    outLine("Use 'sync' para gravar na flash; sem isso, some no reset.");
+    outLine("Use 'sync' to save to flash; otherwise files are lost at reset.");
 }
 
 /**
@@ -1045,8 +1045,8 @@ static void cmdHostname(u32, char*[]) {
  * @author Érick Radmann
  */
 static void reportResult(const char* cmd, Scheduler::Result result) {
-    if (result == Scheduler::Result::NotFound) fail(cmd, "tarefa nao encontrada");
-    if (result == Scheduler::Result::Critical) fail(cmd, "tarefa do sistema, nao pode ser alterada");
+    if (result == Scheduler::Result::NotFound) fail(cmd, "task not found");
+    if (result == Scheduler::Result::Critical) fail(cmd, "system task, cannot be changed");
 }
 
 /**
@@ -1058,7 +1058,7 @@ static void reportResult(const char* cmd, Scheduler::Result result) {
 static void cmdKill(u32 argc, char* argv[]) {
     for (u32 i = 1; i < argc; i++) {
         u32 id;
-        if (!parseU32(argv[i], &id)) fail("kill", "id invalido");
+        if (!parseU32(argv[i], &id)) fail("kill", "invalid id");
         else reportResult("kill", Scheduler::killThread(id));
     }
 }
@@ -1071,7 +1071,7 @@ static void cmdKill(u32 argc, char* argv[]) {
 static void cmdRenice(u32, char* argv[]) {
     u32 id, priority;
     if (!parseU32(argv[1], &id) || !parseU32(argv[2], &priority) || priority > SCHEDULER_MAX_PRIORITY) {
-        return fail("renice", "uso: renice <id> <prioridade 0-31>");
+        return fail("renice", "usage: renice <id> <priority 0-31>");
     }
     reportResult("renice", Scheduler::setPriority(id, priority));
 }
@@ -1083,7 +1083,7 @@ static void cmdRenice(u32, char* argv[]) {
  */
 static void cmdSleep(u32, char* argv[]) {
     u32 seconds;
-    if (!parseU32(argv[1], &seconds) || seconds > 86400) return fail("sleep", "segundos invalidos (0-86400)");
+    if (!parseU32(argv[1], &seconds) || seconds > 86400) return fail("sleep", "invalid seconds (0-86400)");
     u32 start = Scheduler::currentTick();
     while (Scheduler::currentTick() - start < seconds * KERNEL_TICK_HZ) {
         char c;
@@ -1105,7 +1105,7 @@ static void demoProcessingTask(void* arg) {
     for (u32 i = 0; i < iterations; i++) {
         accumulator = accumulator + i;
     }
-    UartDriver::putString("[thread] processamento concluido, resultado=");
+    UartDriver::putString("[thread] computation finished, result=");
     UartDriver::putU32(accumulator);
     UartDriver::putString("\r\n");
 }
@@ -1144,8 +1144,8 @@ static void blinkTask(void* arg) {
  */
 static void startTask(const char* name, ThreadEntryFunc entry, u32 arg, u32 core) {
     s32 id = Scheduler::createThread(name, entry, (void*)(uintptr_t)arg, 10, 2048, core);
-    if (id < 0) return fail("run", "sem memoria ou sem vagas para tarefas");
-    outField("Tarefa criada, id=", (u32)id, "");
+    if (id < 0) return fail("run", "out of memory or task slots");
+    outField("Task created, id=", (u32)id, "");
 }
 
 /**
@@ -1159,11 +1159,11 @@ static void startTask(const char* name, ThreadEntryFunc entry, u32 arg, u32 core
  */
 static bool parsePin(const char* cmd, const char* text, bool output, u32* pin) {
     if (!parseU32(text, pin) || !GpioDriver::isUsable(*pin)) {
-        fail(cmd, "pino invalido ou reservado (flash: 6-11, UART: 1 e 3)");
+        fail(cmd, "invalid or reserved pin (flash: 6-11, UART: 1 and 3)");
         return false;
     }
     if (output && !GpioDriver::isOutputCapable(*pin)) {
-        fail(cmd, "pinos 34-39 sao so entrada");
+        fail(cmd, "pins 34-39 are input only");
         return false;
     }
     return true;
@@ -1179,7 +1179,7 @@ static void cmdBlink(u32 argc, char* argv[]) {
     u32 pin = BOARD_LED_PIN, period = 500;
     if (argc > 1 && !parsePin("blink", argv[1], true, &pin)) return;
     if (argc > 2 && (!parseU32(argv[2], &period) || period == 0 || period > 60000)) {
-        return fail("blink", "periodo invalido (1-60000 ms)");
+        return fail("blink", "invalid period (1-60000 ms)");
     }
     startTask("blink", blinkTask, pin | period << 8, SCHEDULER_ANY_CORE);
 }
@@ -1190,11 +1190,11 @@ static void cmdBlink(u32 argc, char* argv[]) {
  * @author Érick Radmann
  */
 static void cmdRun(u32, char* argv[]) {
-    if (strEqual(argv[1], "processamento")) startTask("demo-proc", demoProcessingTask, 2000000, SCHEDULER_ANY_CORE);
+    if (strEqual(argv[1], "compute")) startTask("demo-compute", demoProcessingTask, 2000000, SCHEDULER_ANY_CORE);
     else if (strEqual(argv[1], "core0")) startTask("demo-core0", demoProcessingTask, 500000, CORE_PRO);
     else if (strEqual(argv[1], "core1")) startTask("demo-core1", demoProcessingTask, 500000, CORE_APP);
     else if (strEqual(argv[1], "spin")) startTask("spin", spinTask, 0, SCHEDULER_ANY_CORE);
-    else fail("run", "alvo desconhecido");
+    else fail("run", "unknown target");
 }
 
 /**
@@ -1221,14 +1221,14 @@ static void cmdGpio(u32 argc, char* argv[]) {
     const char* action = argv[2];
     if (strEqual(action, "in")) return GpioDriver::setInput(pin, GpioDriver::Pull::None);
     if (strEqual(action, "up") || strEqual(action, "down")) {
-        if (!GpioDriver::isPullCapable(pin)) return fail("gpio", "pull-up/down so nos pinos 5, 16-19 e 21-23");
+        if (!GpioDriver::isPullCapable(pin)) return fail("gpio", "pull-up/down only on pins 5, 16-19 and 21-23");
         return GpioDriver::setInput(pin, action[0] == 'u' ? GpioDriver::Pull::Up : GpioDriver::Pull::Down);
     }
     if (!parsePin("gpio", argv[1], true, &pin)) return;
     if (strEqual(action, "1")) return GpioDriver::write(pin, true);
     if (strEqual(action, "0")) return GpioDriver::write(pin, false);
     if (strEqual(action, "toggle")) return GpioDriver::write(pin, !GpioDriver::read(pin));
-    fail("gpio", "acao invalida (in, up, down, 0, 1, toggle)");
+    fail("gpio", "invalid action (in, up, down, 0, 1, toggle)");
 }
 
 /**
@@ -1256,7 +1256,7 @@ static bool isMapped(u32 address) {
  */
 static bool parseAddress(const char* cmd, const char* text, u32* address) {
     if (parseU32(text, address) && isMapped(*address)) return true;
-    fail(cmd, "endereco invalido ou nao alinhado em 4");
+    fail(cmd, "invalid address or not 4-byte aligned");
     return false;
 }
 
@@ -1269,9 +1269,9 @@ static bool parseAddress(const char* cmd, const char* text, u32* address) {
 static void cmdPeek(u32 argc, char* argv[]) {
     u32 address, count = 1;
     if (!parseAddress("peek", argv[1], &address)) return;
-    if (argc > 2 && (!parseU32(argv[2], &count) || count > 64)) return fail("peek", "quantidade invalida (ate 64)");
+    if (argc > 2 && (!parseU32(argv[2], &count) || count > 64)) return fail("peek", "invalid count (up to 64)");
     /* the whole range must be valid, not only its start */
-    if (count == 0 || !isMapped(address + 4 * (count - 1))) return fail("peek", "faixa invalida");
+    if (count == 0 || !isMapped(address + 4 * (count - 1))) return fail("peek", "invalid range");
     for (u32 i = 0; i < count; i++) {
         outHex(address + 4 * i, 8);
         out(": ");
@@ -1288,7 +1288,7 @@ static void cmdPeek(u32 argc, char* argv[]) {
 static void cmdPoke(u32, char* argv[]) {
     u32 address, value;
     if (!parseAddress("poke", argv[1], &address)) return;
-    if (!parseU32(argv[2], &value)) return fail("poke", "valor invalido");
+    if (!parseU32(argv[2], &value)) return fail("poke", "invalid value");
     writeReg32(address, value);
 }
 
@@ -1300,9 +1300,9 @@ static void cmdPoke(u32, char* argv[]) {
  */
 static bool saveFiles(const char* cmd) {
     Persist::Result result = Persist::save();
-    if (result == Persist::Result::NoFlash) fail(cmd, "a flash nao respondeu");
-    if (result == Persist::Result::TooBig) fail(cmd, "arquivos demais para a area da flash (128 KB)");
-    if (result == Persist::Result::WriteError) fail(cmd, "erro ao gravar; a copia anterior continua valida");
+    if (result == Persist::Result::NoFlash) fail(cmd, "the flash did not respond");
+    if (result == Persist::Result::TooBig) fail(cmd, "too many files for the flash area (128 KB)");
+    if (result == Persist::Result::WriteError) fail(cmd, "write error; the previous copy is still valid");
     return result == Persist::Result::Ok;
 }
 
@@ -1337,11 +1337,11 @@ static void cmdAi(u32 argc, char* argv[]) {
     u32 at = 1;
     while (at + 1 < argc && argv[at][0] == '-') {
         u32 value;
-        if (!parseU32(argv[at + 1], &value)) return fail("ai", "numero invalido");
+        if (!parseU32(argv[at + 1], &value)) return fail("ai", "invalid number");
         if (strEqual(argv[at], "-n") && value > 0) options.maxTokens = value;
         else if (strEqual(argv[at], "-t") && value <= 200) options.temperature = (float)value * 0.01f;
         else if (strEqual(argv[at], "-s")) options.seed = value;
-        else return fail("ai", "opcoes: -n tokens, -t temperatura em % (0-200), -s semente");
+        else return fail("ai", "options: -n tokens, -t temperature in % (0-200), -s seed");
         at += 2;
     }
     char prompt[SHELL_LINE_MAX];
@@ -1381,7 +1381,7 @@ static void cmdDmesg(u32, char*[]) {
  */
 static void cmdExit(u32, char*[]) {
     if (terminal.get == SshServer::tryGetChar) exitRequested = true;
-    else fail("exit", "o console nao pode ser encerrado");
+    else fail("exit", "the console cannot be closed");
 }
 
 /**
@@ -1389,7 +1389,7 @@ static void cmdExit(u32, char*[]) {
  * @author Érick Radmann
  */
 static void cmdSshd(u32, char*[]) {
-    if (terminal.get == SshServer::tryGetChar) fail("sshd", "ja esta em uma sessao SSH");
+    if (terminal.get == SshServer::tryGetChar) fail("sshd", "already in an SSH session");
     else sshRequested = true; /* handled by runLoop, outside the current command */
 }
 
@@ -1399,7 +1399,7 @@ static void cmdSshd(u32, char*[]) {
  */
 static void cmdReboot(u32, char*[]) {
     if (!saveFiles("reboot")) return;
-    outLine("Reiniciando...");
+    outLine("Restarting...");
     terminal.flush();
     Scheduler::sleepTicks(20); /* lets the UART finish sending */
     setRegBits(RTC_CNTL_OPTIONS0_REG, RTC_CNTL_SW_SYS_RST_BIT);
@@ -1418,53 +1418,53 @@ static void cmdPanic(u32, char*[]) {
 static void cmdHistory(u32, char*[]);
 
 const Command commands[] = {
-    { "help",     cmdHelp,     0, "help",                         "mostra esta lista" },
-    { "ls",       cmdLs,       0, "ls [caminho]",                 "lista um diretorio" },
-    { "tree",     cmdTree,     0, "tree [dir]",                   "mostra a arvore de diretorios" },
-    { "find",     cmdFind,     1, "find <dir> [texto]",           "procura por parte do nome" },
-    { "cd",       cmdCd,       0, "cd [dir]",                     "muda de diretorio (sem dir: /home)" },
-    { "pwd",      cmdPwd,      0, "pwd",                          "mostra o diretorio atual" },
-    { "mkdir",    cmdMkdir,    1, "mkdir <dir...>",               "cria diretorios" },
-    { "rmdir",    cmdRmdir,    1, "rmdir <dir>",                  "remove diretorio vazio" },
-    { "touch",    cmdTouch,    1, "touch <arquivo...>",           "cria arquivos vazios" },
-    { "rm",       cmdRm,       1, "rm [-r] <nome...>",            "remove (-r: com o conteudo)" },
-    { "cp",       cmdCp,       2, "cp <arquivo> <destino>",       "copia arquivo" },
-    { "mv",       cmdMv,       2, "mv <origem> <destino>",        "move ou renomeia" },
-    { "cat",      cmdCat,      0, "cat <arquivo...>",             "mostra o conteudo" },
-    { "head",     cmdHead,     0, "head [-n N] <arquivo>",        "mostra as primeiras linhas" },
-    { "grep",     cmdGrep,     1, "grep <texto> <arquivo>",       "mostra linhas que contem o texto" },
-    { "wc",       cmdWc,       0, "wc <arquivo>",                 "conta linhas, palavras e bytes" },
-    { "hexdump",  cmdHexdump,  0, "hexdump <arquivo>",            "mostra os bytes em hexadecimal" },
-    { "stat",     cmdStat,     1, "stat <caminho>",               "tipo e tamanho" },
-    { "write",    cmdWrite,    2, "write <arquivo> <texto>",      "grava texto (sobrescreve)" },
-    { "append",   cmdAppend,   2, "append <arquivo> <texto>",     "adiciona texto ao final" },
-    { "echo",     cmdEcho,     0, "echo <texto>",                 "mostra o texto" },
-    { "df",       cmdDf,       0, "df",                           "uso do sistema de arquivos" },
-    { "ps",       cmdPs,       0, "ps",                           "lista as tarefas" },
-    { "kill",     cmdKill,     1, "kill <id...>",                 "encerra tarefas" },
-    { "renice",   cmdRenice,   2, "renice <id> <0-31>",           "muda a prioridade" },
-    { "run",      cmdRun,      1, "run <processamento|core0|core1|spin>", "inicia tarefa de exemplo" },
-    { "sleep",    cmdSleep,    1, "sleep <segundos>",             "espera (Ctrl+C cancela)" },
-    { "gpio",     cmdGpio,     0, "gpio [pino] [in|up|down|0|1|toggle]", "le ou controla pinos" },
-    { "blink",    cmdBlink,    0, "blink [pino] [ms]",            "pisca um pino em segundo plano" },
-    { "ai",       cmdAi,       0, "ai [-n N] [-t %] [-s N] [texto]", "continua um texto com o modelo de linguagem local" },
-    { "peek",     cmdPeek,     1, "peek <endereco> [palavras]",   "le registradores ou memoria" },
-    { "poke",     cmdPoke,     2, "poke <endereco> <valor>",      "escreve em registrador ou memoria" },
-    { "random",   cmdRandom,   0, "random",                       "numero aleatorio do hardware" },
-    { "free",     cmdFree,     0, "free",                         "uso de memoria" },
-    { "meminfo",  cmdFree,     0, "meminfo",                      "igual a free" },
-    { "uptime",   cmdUptime,   0, "uptime",                       "tempo desde o boot" },
-    { "dmesg",    cmdDmesg,    0, "dmesg",                        "mostra o log do kernel" },
-    { "uname",    cmdUname,    0, "uname",                        "versao do sistema" },
-    { "hostname", cmdHostname, 0, "hostname",                     "nome da maquina" },
-    { "whoami",   cmdWhoami,   0, "whoami",                       "usuario atual" },
-    { "history",  cmdHistory,  0, "history",                      "ultimos comandos" },
-    { "clear",    cmdClear,    0, "clear",                        "limpa a tela" },
-    { "sync",     cmdSync,     0, "sync",                         "grava os arquivos na flash" },
-    { "sshd",     cmdSshd,     0, "sshd",                         "atende uma conexao SSH (use tools/morley-ssh.py)" },
-    { "exit",     cmdExit,     0, "exit",                         "encerra a sessao SSH" },
-    { "reboot",   cmdReboot,   0, "reboot",                       "grava os arquivos e reinicia a placa" },
-    { "panic",    cmdPanic,    0, "panic",                        "trava o kernel de proposito (teste)" },
+    { "help",     cmdHelp,     0, "help",                         "show this list" },
+    { "ls",       cmdLs,       0, "ls [path]",                 "list a directory" },
+    { "tree",     cmdTree,     0, "tree [dir]",                   "show the directory tree" },
+    { "find",     cmdFind,     1, "find <dir> [text]",           "search by part of the name" },
+    { "cd",       cmdCd,       0, "cd [dir]",                     "change directory (no dir: /home)" },
+    { "pwd",      cmdPwd,      0, "pwd",                          "show the current directory" },
+    { "mkdir",    cmdMkdir,    1, "mkdir <dir...>",               "create directories" },
+    { "rmdir",    cmdRmdir,    1, "rmdir <dir>",                  "remove an empty directory" },
+    { "touch",    cmdTouch,    1, "touch <file...>",           "create empty files" },
+    { "rm",       cmdRm,       1, "rm [-r] <name...>",            "remove (-r: with its contents)" },
+    { "cp",       cmdCp,       2, "cp <file> <destination>",       "copy a file" },
+    { "mv",       cmdMv,       2, "mv <source> <destination>",        "move or rename" },
+    { "cat",      cmdCat,      0, "cat <file...>",             "show the contents" },
+    { "head",     cmdHead,     0, "head [-n N] <file>",        "show the first lines" },
+    { "grep",     cmdGrep,     1, "grep <text> <file>",       "show lines containing the text" },
+    { "wc",       cmdWc,       0, "wc <file>",                 "count lines, words and bytes" },
+    { "hexdump",  cmdHexdump,  0, "hexdump <file>",            "show the bytes in hexadecimal" },
+    { "stat",     cmdStat,     1, "stat <path>",               "type and size" },
+    { "write",    cmdWrite,    2, "write <file> <text>",      "write text (overwrites)" },
+    { "append",   cmdAppend,   2, "append <file> <text>",     "add text to the end" },
+    { "echo",     cmdEcho,     0, "echo <text>",                 "show the text" },
+    { "df",       cmdDf,       0, "df",                           "file system usage" },
+    { "ps",       cmdPs,       0, "ps",                           "list tasks" },
+    { "kill",     cmdKill,     1, "kill <id...>",                 "end tasks" },
+    { "renice",   cmdRenice,   2, "renice <id> <0-31>",           "change the priority" },
+    { "run",      cmdRun,      1, "run <compute|core0|core1|spin>", "start an example task" },
+    { "sleep",    cmdSleep,    1, "sleep <seconds>",             "wait (Ctrl+C cancels)" },
+    { "gpio",     cmdGpio,     0, "gpio [pin] [in|up|down|0|1|toggle]", "read or control pins" },
+    { "blink",    cmdBlink,    0, "blink [pin] [ms]",            "blink a pin in the background" },
+    { "ai",       cmdAi,       0, "ai [-n N] [-t %] [-s N] [text]", "continue a text with the local language model" },
+    { "peek",     cmdPeek,     1, "peek <address> [words]",   "read registers or memory" },
+    { "poke",     cmdPoke,     2, "poke <address> <value>",      "write to a register or memory" },
+    { "random",   cmdRandom,   0, "random",                       "hardware random number" },
+    { "free",     cmdFree,     0, "free",                         "memory usage" },
+    { "meminfo",  cmdFree,     0, "meminfo",                      "same as free" },
+    { "uptime",   cmdUptime,   0, "uptime",                       "time since boot" },
+    { "dmesg",    cmdDmesg,    0, "dmesg",                        "show the kernel log" },
+    { "uname",    cmdUname,    0, "uname",                        "system version" },
+    { "hostname", cmdHostname, 0, "hostname",                     "machine name" },
+    { "whoami",   cmdWhoami,   0, "whoami",                       "current user" },
+    { "history",  cmdHistory,  0, "history",                      "recent commands" },
+    { "clear",    cmdClear,    0, "clear",                        "clear the screen" },
+    { "sync",     cmdSync,     0, "sync",                         "save the files to flash" },
+    { "sshd",     cmdSshd,     0, "sshd",                         "serve one SSH connection (use tools/morley-ssh.py)" },
+    { "exit",     cmdExit,     0, "exit",                         "end the SSH session" },
+    { "reboot",   cmdReboot,   0, "reboot",                       "save the files and restart the board" },
+    { "panic",    cmdPanic,    0, "panic",                        "crash the kernel on purpose (test)" },
 };
 const u32 commandCount = sizeof(commands) / sizeof(commands[0]);
 
@@ -1554,13 +1554,13 @@ static void runCommand(u32 argc, char* argv[]) {
     for (u32 i = 0; i < commandCount; i++) {
         if (!strEqual(name, commands[i].name)) continue;
         if (argc - 1 < commands[i].minArgs) {
-            fail("uso", commands[i].usage);
+            fail("usage", commands[i].usage);
         } else {
             commands[i].run(argc, argv);
         }
         return;
     }
-    fail(name, "comando desconhecido (digite 'help')");
+    fail(name, "unknown command (type 'help')");
 }
 
 /**
@@ -1571,7 +1571,7 @@ static void runCommand(u32 argc, char* argv[]) {
 static void processLine(const char* line) {
     static char* argv[SHELL_LINE_MAX + 1]; /* "|||..." produces one token per character */
     u32 argc;
-    if (!tokenize(line, argv, &argc)) return fail("shell", "faltou fechar aspas");
+    if (!tokenize(line, argv, &argc)) return fail("shell", "missing closing quote");
 
     Capture input = {};
     hasPipe = false;
@@ -1595,7 +1595,7 @@ static void processLine(const char* line) {
             }
         }
         if (!valid || count == 0 || (piped && target != nullptr)) {
-            fail("shell", "erro de sintaxe perto de '|' ou '>'");
+            fail("shell", "syntax error near '|' or '>'");
             break;
         }
 
@@ -1607,7 +1607,7 @@ static void processLine(const char* line) {
         kernelHeapFree(input.data);
         input = output;
         if (output.outOfMemory) {
-            fail("shell", "sem memoria para a saida, nada foi gravado");
+            fail("shell", "out of memory for the output, nothing was written");
             break;
         }
         if (target != nullptr) writePath("shell", target, output.data, output.length, append);
@@ -1797,7 +1797,7 @@ void Shell::init() {
     homeDir = Vfs::resolvePath(root, "/home");
     cwd = homeDir;
     static const char hostname[] = "morley\n";
-    static const char motd[] = "hello from morley!\nDigite 'help' para ver os comandos.\n";
+    static const char motd[] = "hello from morley!\nType 'help' to see the commands.\n";
     writePath("init", "/etc/hostname", (const u8*)hostname, sizeof(hostname) - 1, false);
     writePath("init", "/etc/motd", (const u8*)motd, sizeof(motd) - 1, false);
     Vfs::createDirectory(Vfs::resolvePath(root, "/etc"), "ssh")->builtin = true;

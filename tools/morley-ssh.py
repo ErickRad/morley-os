@@ -74,7 +74,7 @@ def start_server(port):
         problem = re.search(rb"\nsshd: ([^\r\n]*)", data)
         if problem:
             raise SystemExit(f"morley-ssh: {problem.group(1).decode(errors='replace')}")
-    raise SystemExit("morley-ssh: a placa nao respondeu (o Morley esta rodando?)")
+    raise SystemExit("morley-ssh: the board did not answer (is Morley running?)")
 
 
 def relay(port, read_fd, write):
@@ -121,7 +121,7 @@ def setup(port, key_file):
     with open(key_file, encoding="utf-8") as f:
         fields = f.read().split()
     if len(fields) < 2 or fields[0] != "ssh-ed25519" or not re.fullmatch(r"[A-Za-z0-9+/=]+", fields[1]):
-        raise SystemExit("morley-ssh: use uma chave publica ssh-ed25519 (ssh-keygen -t ed25519)")
+        raise SystemExit("morley-ssh: use an ssh-ed25519 public key (ssh-keygen -t ed25519)")
 
     def run(command):
         """Runs a command on the board console.
@@ -135,13 +135,13 @@ def setup(port, key_file):
             port.write(bytes([byte]))
         reply = read_until(port, rb"\n/[^\n]* \$ $", 5)
         if not reply.rstrip().endswith(b"$"):
-            raise SystemExit("morley-ssh: a placa nao respondeu (o Morley esta rodando?)")
+            raise SystemExit("morley-ssh: the board did not answer (is Morley running?)")
         return reply
 
     run("\x03")
     line = f"ssh-ed25519 {fields[1]}"
     if line.encode() in run("cat /etc/ssh/authorized_keys").replace(b"\r", b""):
-        log("esta chave ja estava autorizada")
+        log("this key was already authorized")
     else:
         run(f"echo {line} >> /etc/ssh/authorized_keys")
     # added to the current seed, so existing entropy is never reduced
@@ -150,8 +150,8 @@ def setup(port, key_file):
     for _ in range(16):
         run("pwd")
     if b"sync:" in run("sync"):
-        raise SystemExit("morley-ssh: a placa nao conseguiu gravar na flash")
-    log("pronto")
+        raise SystemExit("morley-ssh: the board could not write to its flash")
+    log("done")
 
 
 def listen(port_name, address):
@@ -163,15 +163,15 @@ def listen(port_name, address):
     """
     host, _, number = address.rpartition(":")
     server = socket.create_server((host or "127.0.0.1", int(number)))
-    log(f"ouvindo em {host or '127.0.0.1'}:{number}")
+    log(f"listening on {host or '127.0.0.1'}:{number}")
     while True:
         client, peer = server.accept()
-        log(f"conexao de {peer[0]}")
+        log(f"connection from {peer[0]}")
         try:
             with client, open_port(port_name) as port:
                 relay(port, client.fileno(), client.sendall)
         except (OSError, SystemExit) as error:
-            log(f"conexao encerrada: {error}")
+            log(f"connection closed: {error}")
 
 
 def write_stdout(data):
@@ -187,8 +187,8 @@ def write_stdout(data):
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument("--port", default="/dev/ttyUSB0")
 group = parser.add_mutually_exclusive_group()
-group.add_argument("--setup", metavar="CHAVE.pub")
-group.add_argument("--listen", metavar="[HOST:]PORTA")
+group.add_argument("--setup", metavar="KEY.pub")
+group.add_argument("--listen", metavar="[HOST:]PORT")
 options = parser.parse_args()
 
 try:
