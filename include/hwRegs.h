@@ -1,3 +1,9 @@
+/**
+ * @file hwRegs.h
+ * @brief Enderecos e bits dos registradores do ESP32, conferidos com os headers do ESP-IDF.
+ * @author Érick Radmann
+ */
+
 #pragma once
 
 #include "kernelTypes.h"
@@ -17,7 +23,7 @@
 #define UART_CONF0_REG(base)     ((base) + 0x0020)
 #define UART_CONF1_REG(base)     ((base) + 0x0024)
 #define UART_CLKDIV_REG(base)    ((base) + 0x0014)
-#define UART_INT_ENA_REG(base)   ((base) + 0x0014 + 0x000C)
+#define UART_INT_ENA_REG(base)   ((base) + 0x000C)
 #define UART_INT_ST_REG(base)    ((base) + 0x0008)
 #define UART_INT_CLR_REG(base)   ((base) + 0x0010)
 
@@ -32,6 +38,13 @@
 #define GPIO_ENABLE_REG     (DR_REG_GPIO_BASE + 0x0020)
 #define GPIO_ENABLE_W1TS_REG (DR_REG_GPIO_BASE + 0x0024)
 #define GPIO_IN_REG         (DR_REG_GPIO_BASE + 0x003C)
+#define GPIO_OUT1_W1TS_REG  (DR_REG_GPIO_BASE + 0x0014)
+#define GPIO_OUT1_W1TC_REG  (DR_REG_GPIO_BASE + 0x0018)
+#define GPIO_ENABLE_W1TC_REG (DR_REG_GPIO_BASE + 0x0028)
+#define GPIO_ENABLE1_W1TS_REG (DR_REG_GPIO_BASE + 0x0030)
+#define GPIO_ENABLE1_W1TC_REG (DR_REG_GPIO_BASE + 0x0034)
+#define GPIO_IN1_REG        (DR_REG_GPIO_BASE + 0x0040)
+#define GPIO_FUNC_OUT_SEL_CFG_REG(pin) (DR_REG_GPIO_BASE + 0x0530 + 4 * (pin))
 
 #define TIMG_T0CONFIG_REG(base)   ((base) + 0x0000)
 #define TIMG_T0LO_REG(base)       ((base) + 0x0004)
@@ -44,12 +57,12 @@
 #define TIMG_T0LOAD_REG(base)     ((base) + 0x0020)
 #define TIMG_INT_ENA_TIMERS_REG(base) ((base) + 0x0098)
 #define TIMG_INT_CLR_TIMERS_REG(base) ((base) + 0x00A4)
-#define TIMG_INT_ST_TIMERS_REG(base)  ((base) + 0x009C)
+#define TIMG_INT_ST_TIMERS_REG(base)  ((base) + 0x00A0)
 
 #define TIMG_T0CONFIG_ENABLE_BIT     (1u << 31)
 #define TIMG_T0CONFIG_AUTORELOAD_BIT (1u << 29)
 #define TIMG_T0CONFIG_INCREASE_BIT   (1u << 30)
-#define TIMG_T0CONFIG_LEVEL_INT_BIT  (1u << 27)
+#define TIMG_T0CONFIG_LEVEL_INT_BIT  (1u << 11)
 #define TIMG_T0CONFIG_ALARM_EN_BIT   (1u << 10)
 #define TIMG_T0CONFIG_DIVIDER_SHIFT  13
 
@@ -67,18 +80,21 @@
  * ela o timer trava o chip na primeira interrupcao.
  */
 #define DPORT_PRO_TG_T0_LEVEL_INT_MAP_REG (DR_REG_DPORT_BASE + 0x13C)
+#define DPORT_APP_TG1_T0_LEVEL_INT_MAP_REG (DR_REG_DPORT_BASE + 0x260)
 #define CPU_INTERRUPT_LINE_TIMER_TICK 1u
 
-#define DPORT_APPCPU_CTRL_A_REG (DR_REG_DPORT_BASE + 0x03A0)
-#define DPORT_APPCPU_CTRL_B_REG (DR_REG_DPORT_BASE + 0x03A4)
-#define DPORT_APPCPU_CTRL_C_REG (DR_REG_DPORT_BASE + 0x03A8)
-#define DPORT_APPCPU_CTRL_D_REG (DR_REG_DPORT_BASE + 0x03AC)
+#define DPORT_APPCPU_CTRL_A_REG (DR_REG_DPORT_BASE + 0x002C)
+#define DPORT_APPCPU_CTRL_B_REG (DR_REG_DPORT_BASE + 0x0030)
+#define DPORT_APPCPU_CTRL_C_REG (DR_REG_DPORT_BASE + 0x0034)
+#define DPORT_APPCPU_CTRL_D_REG (DR_REG_DPORT_BASE + 0x0038)
 #define DPORT_APPCPU_CLKGATE_EN_BIT (1u << 0)
 #define DPORT_APPCPU_RUNSTALL_BIT   (1u << 0)
 #define DPORT_APPCPU_RESETTING_BIT  (1u << 0)
 
 #define RTC_CNTL_SW_CPU_STALL_REG (DR_REG_RTCCNTL_BASE + 0x00AC)
 
+#define RTC_CNTL_OPTIONS0_REG     (DR_REG_RTCCNTL_BASE + 0x00)
+#define RTC_CNTL_SW_SYS_RST_BIT   (1u << 31)
 #define RTC_CNTL_WDTCONFIG0_REG   (DR_REG_RTCCNTL_BASE + 0x8C)
 #define RTC_CNTL_WDTFEED_REG      (DR_REG_RTCCNTL_BASE + 0xA0)
 #define RTC_CNTL_WDTWPROTECT_REG  (DR_REG_RTCCNTL_BASE + 0xA4)
@@ -87,4 +103,5 @@
 #define RTC_CNTL_WDT_WKEY_VALUE   0x50D83AA1u
 
 #define XTAL_FREQ_HZ 40000000u
-#define APB_CLK_FREQ_HZ 80000000u
+/* a ROM deixa o chip rodando no cristal (PLL desligado), entao APB = XTAL */
+#define APB_CLK_FREQ_HZ XTAL_FREQ_HZ

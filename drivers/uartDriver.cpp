@@ -1,16 +1,33 @@
+/**
+ * @file uartDriver.cpp
+ * @brief Implementacao da UART (API documentada em uartDriver.h).
+ * @author Érick Radmann
+ */
+
 #include "uartDriver.h"
 #include "hwRegs.h"
 
 u32 UartDriver::uartBase = DR_REG_UART_BASE;
 
-#define APB_CLK_FREQ_HZ 80000000u
 #define UART_FIFO_CAPACITY 128u
 
+/**
+ * @brief Bytes aguardando envio.
+ * @param base endereco base do periferico
+ * @return ocupacao da FIFO de saida
+ * @author Érick Radmann
+ */
 static inline u32 txFifoCount(u32 base) {
     return (readReg32(UART_STATUS_REG(base)) >> UART_STATUS_TXFIFO_CNT_SHIFT)
            & UART_STATUS_TXFIFO_CNT_MASK;
 }
 
+/**
+ * @brief Bytes recebidos e nao lidos.
+ * @param base endereco base do periferico
+ * @return ocupacao da FIFO de entrada
+ * @author Érick Radmann
+ */
 static inline u32 rxFifoCount(u32 base) {
     return (readReg32(UART_STATUS_REG(base)) >> UART_STATUS_RXFIFO_CNT_SHIFT)
            & UART_STATUS_RXFIFO_CNT_MASK;
@@ -21,20 +38,14 @@ void UartDriver::init(u32 baudRate) {
         baudRate = 115200;
     }
 
-    /* Reset UART */
-    writeReg32(UART_CONF0_REG(uartBase), 0);
+    /* Espera a ROM terminar de transmitir (TXFIFO_CNT e ST_UTX_OUT zerados) */
+    while (readReg32(UART_STATUS_REG(uartBase)) & 0x0FFF0000u) {
+    }
 
-    /* Configurar baud rate */
-    u32 clkdiv = APB_CLK_FREQ_HZ / baudRate;
-    writeReg32(UART_CLKDIV_REG(uartBase), clkdiv & 0xFFFFF);
+    writeReg32(UART_CLKDIV_REG(uartBase), (APB_CLK_FREQ_HZ / baudRate) & 0xFFFFF);
 
-    /* Habilitar FIFO e configurações básicas
-     * UART_CONF0[19:0] = TX/RX FIFO controls
-     * UART_CONF0[28] = TX FIFO Reset
-     * UART_CONF0[27] = RX FIFO Reset */
-    u32 conf0 = readReg32(UART_CONF0_REG(uartBase));
-    conf0 |= (1u << 28) | (1u << 27);  /* Reset TX/RX FIFOs */
-    writeReg32(UART_CONF0_REG(uartBase), conf0);
+    /* 8N1: BIT_NUM=3 (bits 3:2), STOP_BIT_NUM=1 (bits 5:4), clock APB (bit 27) */
+    writeReg32(UART_CONF0_REG(uartBase), (3u << 2) | (1u << 4) | (1u << 27));
 
     /* Limpar interrupções */
     writeReg32(UART_INT_CLR_REG(uartBase), 0xFFFFFFFF);

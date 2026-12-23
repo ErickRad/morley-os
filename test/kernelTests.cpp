@@ -1,10 +1,22 @@
+/**
+ * @file kernelTests.cpp
+ * @brief Testes internos do kernel (ainda fora do build).
+ * @author Érick Radmann
+ */
+
 #include "kernelHeap.h"
 #include "scheduler.h"
 #include "spinlock.h"
 #include "mutex.h"
 #include "uartDriver.h"
 
-/* Teste de Heap Allocation */
+/**
+ * @brief Testa reserva e liberacao de memoria.
+ *
+ * Teste de Heap Allocation
+ * @return true se passou
+ * @author Érick Radmann
+ */
 static bool testHeapAllocation() {
     // Aloc pequeno bloco
     u8* ptr1 = kernelHeapAlloc(64, 4);
@@ -27,7 +39,13 @@ static bool testHeapAllocation() {
     return true;
 }
 
-/* Teste de Spinlock */
+/**
+ * @brief Testa adquirir e liberar um spinlock.
+ *
+ * Teste de Spinlock
+ * @return true se passou
+ * @author Érick Radmann
+ */
 static bool testSpinlock() {
     static Spinlock lock;
     
@@ -41,7 +59,13 @@ static bool testSpinlock() {
     return true;
 }
 
-/* Teste de Mutex */
+/**
+ * @brief Testa posse exclusiva do mutex.
+ *
+ * Teste de Mutex
+ * @return true se passou
+ * @author Érick Radmann
+ */
 static bool testMutex() {
     static Mutex mtx;
     
@@ -59,7 +83,13 @@ static bool testMutex() {
     return true;
 }
 
-/* Teste de Scheduler */
+/**
+ * @brief Testa a criacao de uma thread.
+ *
+ * Teste de Scheduler
+ * @return true se passou
+ * @author Érick Radmann
+ */
 static bool testScheduler() {
     Scheduler::init();
     
@@ -70,7 +100,12 @@ static bool testScheduler() {
     return true;
 }
 
-/* Runner de testes */
+/**
+ * @brief Roda todos os testes e mostra o resultado na UART.
+ *
+ * Runner de testes
+ * @author Érick Radmann
+ */
 void kernelRunTests() {
     UartDriver::putStringLine("=== Kernel Unit Tests ===");
     

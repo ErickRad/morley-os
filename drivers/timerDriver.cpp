@@ -1,8 +1,13 @@
+/**
+ * @file timerDriver.cpp
+ * @brief Implementacao do tick (API documentada em timerDriver.h).
+ * @author Érick Radmann
+ */
+
 #include "timerDriver.h"
 #include "hwRegs.h"
 
-#define TIMG0_TICK_DIVIDER 80  /* APB (80MHz) / divider = microseconds */
-#define TIMG1_TICK_DIVIDER 80
+#define TIMG_TICK_DIVIDER (APB_CLK_FREQ_HZ / 1000000u)  /* 1 contagem = 1us */
 
 /* Watchdog feed period: ~60 segundos */
 #define WDT_FEED_PERIOD_TICKS 60000u  /* 60 segundos @ 1000Hz */
@@ -16,9 +21,16 @@ static volatile u32 wdtFeedCounter = 0;
 #define TIMG_WDT_PROT  0x3FF5F064
 #define TIMG_WDT_FEED  0x3FF5F060
 
-void TimerDriver::initPeriodicTick(u32 periodMicroseconds) {
-    u32 base = DR_REG_TIMG0_BASE;
-
+/**
+ * @brief Configura um timer e habilita sua interrupcao no nucleo atual.
+ *
+ * Deve rodar no core que vai receber o tick: INTENABLE e por core
+ * @param base endereco base do periferico
+ * @param intMapReg registrador da matriz de interrupcoes
+ * @param periodMicroseconds intervalo entre ticks, em microssegundos
+ * @author Érick Radmann
+ */
+static void startTick(u32 base, u32 intMapReg, u32 periodMicroseconds) {
     /* Desabilitar o timer antes de reconfigurar */
     writeReg32(TIMG_T0CONFIG_REG(base), 0);
     
@@ -37,15 +49,15 @@ void TimerDriver::initPeriodicTick(u32 periodMicroseconds) {
                | TIMG_T0CONFIG_INCREASE_BIT
                | TIMG_T0CONFIG_LEVEL_INT_BIT
                | TIMG_T0CONFIG_ALARM_EN_BIT
-               | (TIMG0_TICK_DIVIDER << TIMG_T0CONFIG_DIVIDER_SHIFT);
+               | (TIMG_TICK_DIVIDER << TIMG_T0CONFIG_DIVIDER_SHIFT);
 
     writeReg32(TIMG_T0CONFIG_REG(base), config);
 
     /* Habilitar interrupção do timer */
     writeReg32(TIMG_INT_ENA_TIMERS_REG(base), 0x1);
     
-    /* Mapear interrupção para linha 1 da CPU PRO */
-    writeReg32(DPORT_PRO_TG_T0_LEVEL_INT_MAP_REG, CPU_INTERRUPT_LINE_TIMER_TICK);
+    /* Mapear interrupção para linha 1 da CPU */
+    writeReg32(intMapReg, CPU_INTERRUPT_LINE_TIMER_TICK);
 
     /* Habilitar interrupção de nível 1 */
     u32 currentIntEnable;
@@ -54,8 +66,16 @@ void TimerDriver::initPeriodicTick(u32 periodMicroseconds) {
     __asm__ volatile("wsr.intenable %0; rsync" :: "r"(currentIntEnable));
 }
 
-void TimerDriver::acknowledgeAndRearm() {
-    u32 base = DR_REG_TIMG0_BASE;
+void TimerDriver::initPeriodicTick(u32 periodMicroseconds) {
+    startTick(DR_REG_TIMG0_BASE, DPORT_PRO_TG_T0_LEVEL_INT_MAP_REG, periodMicroseconds);
+}
+
+void TimerDriver::initPeriodicTickAppCpu(u32 periodMicroseconds) {
+    startTick(DR_REG_TIMG1_BASE, DPORT_APP_TG1_T0_LEVEL_INT_MAP_REG, periodMicroseconds);
+}
+
+void TimerDriver::acknowledgeAndRearm(u32 coreId) {
+    u32 base = (coreId == CORE_PRO) ? DR_REG_TIMG0_BASE : DR_REG_TIMG1_BASE;
     
     /* Limpar flag de interrupção */
     writeReg32(TIMG_INT_CLR_TIMERS_REG(base), 0x1);

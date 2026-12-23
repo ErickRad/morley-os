@@ -1,5 +1,9 @@
 TOOLCHAIN_PREFIX := xtensa-esp32-elf-
-TOOLCHAIN_BIN_DIR := toolchain/bin/
+# usa toolchain/bin/ se existir; senao, o toolchain instalado pelo PlatformIO
+TOOLCHAIN_BIN_DIR := $(firstword $(wildcard toolchain/bin/ \
+    $(HOME)/.platformio/packages/toolchain-xtensa-esp-elf/bin/) toolchain/bin/)
+
+.DEFAULT_GOAL := all
 
 CC      := $(TOOLCHAIN_BIN_DIR)$(TOOLCHAIN_PREFIX)gcc
 CXX     := $(TOOLCHAIN_BIN_DIR)$(TOOLCHAIN_PREFIX)g++
@@ -16,7 +20,7 @@ INCLUDES := -Iinclude
 
 COMMON_FLAGS := -mabi=call0 -mlongcalls -mtext-section-literals \
                 -ffreestanding -fno-builtin \
-                -Wall -Wextra -Os -g $(INCLUDES)
+                -Wall -Wextra -Os -g -MMD $(INCLUDES)
 
 CFLAGS := $(COMMON_FLAGS) -std=c11
 
@@ -40,8 +44,10 @@ SRCS_C_CXX := \
     kernel/kernelHeap.cpp \
     kernel/interruptCore.cpp \
     kernel/smpControl.cpp \
+    kernel/memFuncs.cpp \
     drivers/uartDriver.cpp \
     drivers/timerDriver.cpp \
+    drivers/gpioDriver.cpp \
     fs/vfs.cpp \
     shell/shell.cpp
 
@@ -51,10 +57,12 @@ SRCS_ASM := \
 OBJS := $(patsubst %.cpp,$(BUILD_DIR)/%.o,$(SRCS_C_CXX))
 OBJS += $(patsubst %.S,$(BUILD_DIR)/%.o,$(SRCS_ASM))
 
+-include $(OBJS:.o=.d)
+
 ESPTOOL := esptool
 PORT ?= /dev/ttyUSB0
 
-.PHONY: all clean checktoolchain flash flash-erase monitor
+.PHONY: all clean checktoolchain flash flash-erase run-ram monitor
 
 all: checktoolchain $(TARGET).elf $(TARGET).bin $(TARGET)_esp.bin
 	$(SIZE) $(TARGET).elf
@@ -122,6 +130,10 @@ flash: $(TARGET)_esp.bin
 		--flash-freq 20m \
 		--flash-size 4MB \
 		0x1000 $(TARGET)_esp.bin
+
+# roda da RAM sem gravar na flash; some no proximo reset
+run-ram: $(TARGET)_esp.bin
+	$(ESPTOOL) --chip esp32 --port $(PORT) --no-stub --after no-reset load-ram $<
 
 monitor:
 	python3 -m serial.tools.miniterm $(PORT) 115200 --raw

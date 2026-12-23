@@ -63,13 +63,15 @@ SECTIONS
 
         *(.iram.text)
         *(.iram.text.*)
+        *(.literal .literal.* .text .text.*)
 
         . = ALIGN(4);
     } > iram_seg
 
 
     /*
-     * Read-only kernel data.
+     * Read-only kernel data. Em DRAM: a IRAM so aceita acesso de 32 bits,
+     * e ler strings byte a byte de la gera LoadStoreError.
      */
     .rodata :
     {
@@ -77,11 +79,9 @@ SECTIONS
 
         *(.rodata)
         *(.rodata.*)
-        *(.literal)
-        *(.literal.*)
 
         . = ALIGN(4);
-    } > iram_seg
+    } > dram_seg
 
 
     /*

@@ -1,3 +1,9 @@
+/**
+ * @file smpControl.cpp
+ * @brief Sequencia que liga o core 1.
+ * @author Érick Radmann
+ */
+
 #include "smpControl.h"
 #include "hwRegs.h"
 
@@ -26,10 +32,11 @@
 extern "C" void _resetVector();
 
 void SmpControl::wakeAppCpu() {
-    writeReg32(DPORT_APPCPU_CTRL_D_REG, (u32)&_resetVector);
-
     setRegBits(DPORT_APPCPU_CTRL_B_REG, DPORT_APPCPU_CLKGATE_EN_BIT);
     clearRegBits(DPORT_APPCPU_CTRL_C_REG, DPORT_APPCPU_RUNSTALL_BIT);
     setRegBits(DPORT_APPCPU_CTRL_A_REG, DPORT_APPCPU_RESETTING_BIT);
     clearRegBits(DPORT_APPCPU_CTRL_A_REG, DPORT_APPCPU_RESETTING_BIT);
+
+    /* depois do reset, como no ESP-IDF: a ROM do core 1 espera este endereco */
+    writeReg32(DPORT_APPCPU_CTRL_D_REG, (u32)&_resetVector);
 }

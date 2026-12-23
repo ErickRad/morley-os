@@ -1,11 +1,26 @@
+/**
+ * @file vfs.cpp
+ * @brief Implementacao do sistema de arquivos (API documentada em vfs.h).
+ * @author Érick Radmann
+ */
+
 #include "vfs.h"
 #include "kernelHeap.h"
 
 VfsNode Vfs::nodePool[MAX_DIR_ENTRIES * 4];
 u32 Vfs::nodePoolUsed = 0;
+VfsNode* Vfs::freeNodes = nullptr;
+u32 Vfs::freeNodeCount = 0;
 VfsNode* Vfs::rootNode = nullptr;
 Spinlock Vfs::vfsLock;
 
+/**
+ * @brief Copia texto, cortando no limite.
+ * @param dst destino
+ * @param src origem
+ * @param maxLen tamanho do destino, com o zero final
+ * @author Érick Radmann
+ */
 static void copyStringBounded(char* dst, const char* src, u32 maxLen) {
     u32 i = 0;
     while (src[i] != '\0' && i < maxLen - 1) {
@@ -15,6 +30,13 @@ static void copyStringBounded(char* dst, const char* src, u32 maxLen) {
     dst[i] = '\0';
 }
 
+/**
+ * @brief Compara dois textos.
+ * @param a primeiro texto
+ * @param b segundo texto
+ * @return true se forem iguais
+ * @author Érick Radmann
+ */
 static bool stringsEqual(const char* a, const char* b) {
     while (*a != '\0' && *b != '\0') {
         if (*a != *b) return false;
@@ -24,6 +46,12 @@ static bool stringsEqual(const char* a, const char* b) {
     return *a == *b;
 }
 
+/**
+ * @brief Tamanho de um texto.
+ * @param s texto terminado em zero
+ * @return caracteres, sem o zero final
+ * @author Érick Radmann
+ */
 static u32 stringLength(const char* s) {
     u32 len = 0;
     while (s[len] != '\0') len++;
@@ -41,6 +69,7 @@ void Vfs::init() {
     rootNode->dataBuffer = nullptr;
     rootNode->dataSize = 0;
     rootNode->dataCapacity = 0;
+    rootNode->builtin = true;
 }
 
 VfsNode* Vfs::getRoot() {
@@ -48,6 +77,12 @@ VfsNode* Vfs::getRoot() {
 }
 
 VfsNode* Vfs::allocNode() {
+    if (freeNodes != nullptr) {
+        VfsNode* node = freeNodes;
+        freeNodes = node->nextSibling;
+        freeNodeCount--;
+        return node;
+    }
     if (nodePoolUsed >= (MAX_DIR_ENTRIES * 4)) {
         return nullptr;
     }
@@ -80,6 +115,7 @@ VfsNode* Vfs::resolvePath(VfsNode* cwd, const char* path) {
             segment[segLen++] = path[pos++];
         }
         segment[segLen] = '\0';
+        if (path[pos] != '\0' && path[pos] != '/') return nullptr; /* nome longo demais */
         if (path[pos] == '/') pos++;
 
         if (segLen == 0) continue;
@@ -108,85 +144,97 @@ VfsNode* Vfs::resolvePath(VfsNode* cwd, const char* path) {
     return current;
 }
 
-VfsNode* Vfs::createFile(VfsNode* parentDir, const char* name) {
-    SpinlockGuard guard(vfsLock);
+bool Vfs::isValidName(const char* name) {
+    if (stringsEqual(name, ".") || stringsEqual(name, "..")) return false;
+    u32 len = 0;
+    for (; name[len] != '\0'; len++) {
+        if (name[len] == '/') return false;
+    }
+    return len > 0 && len < MAX_FILENAME_LEN;
+}
+
+VfsNode* Vfs::createNode(VfsNode* parentDir, const char* name, VfsNodeType type) {
+    IrqSafeLockGuard guard(vfsLock);
 
     if (parentDir == nullptr || parentDir->type != VfsNodeType::Directory) return nullptr;
-    if (findChildByName(parentDir, name) != nullptr) return nullptr; /* ja existe */
+    if (!isValidName(name) || findChildByName(parentDir, name) != nullptr) return nullptr;
 
     VfsNode* node = allocNode();
     if (node == nullptr) return nullptr;
 
+    *node = {};
     copyStringBounded(node->name, name, MAX_FILENAME_LEN);
-    node->type = VfsNodeType::File;
+    node->type = type;
     node->parent = parentDir;
-    node->firstChild = nullptr;
-    node->dataBuffer = nullptr;
-    node->dataSize = 0;
-    node->dataCapacity = 0;
-
     node->nextSibling = parentDir->firstChild;
     parentDir->firstChild = node;
-
     return node;
+}
+
+VfsNode* Vfs::createFile(VfsNode* parentDir, const char* name) {
+    return createNode(parentDir, name, VfsNodeType::File);
 }
 
 VfsNode* Vfs::createDirectory(VfsNode* parentDir, const char* name) {
-    SpinlockGuard guard(vfsLock);
+    return createNode(parentDir, name, VfsNodeType::Directory);
+}
 
-    if (parentDir == nullptr || parentDir->type != VfsNodeType::Directory) return nullptr;
-    if (findChildByName(parentDir, name) != nullptr) return nullptr;
-
-    VfsNode* node = allocNode();
+VfsNode* Vfs::createDevice(VfsNode* parentDir, const char* name, void (*readFn)(u32),
+                           bool (*writeFn)(u32, const u8*, u32), u32 arg) {
+    VfsNode* node = createNode(parentDir, name, VfsNodeType::Device);
     if (node == nullptr) return nullptr;
-
-    copyStringBounded(node->name, name, MAX_FILENAME_LEN);
-    node->type = VfsNodeType::Directory;
-    node->parent = parentDir;
-    node->firstChild = nullptr;
-    node->dataBuffer = nullptr;
-    node->dataSize = 0;
-    node->dataCapacity = 0;
-
-    node->nextSibling = parentDir->firstChild;
-    parentDir->firstChild = node;
-
+    node->readFn = readFn;
+    node->writeFn = writeFn;
+    node->deviceArg = arg;
+    node->builtin = true;
     return node;
 }
 
-bool Vfs::removeNode(VfsNode* parentDir, const char* name) {
-    SpinlockGuard guard(vfsLock);
+void Vfs::unlink(VfsNode* node) {
+    VfsNode** link = &node->parent->firstChild;
+    while (*link != node) link = &(*link)->nextSibling;
+    *link = node->nextSibling;
+}
 
-    if (parentDir == nullptr) return false;
+bool Vfs::removeNode(VfsNode* node) {
+    IrqSafeLockGuard guard(vfsLock);
 
-    VfsNode* prev = nullptr;
-    VfsNode* current = parentDir->firstChild;
-    while (current != nullptr) {
-        if (stringsEqual(current->name, name)) {
-            if (current->type == VfsNodeType::Directory && current->firstChild != nullptr) {
-                return false; /* diretorio nao vazio - protecao simples */
-            }
-            if (prev == nullptr) {
-                parentDir->firstChild = current->nextSibling;
-            } else {
-                prev->nextSibling = current->nextSibling;
-            }
-            if (current->dataBuffer != nullptr) {
-                kernelHeapFree(current->dataBuffer);
-            }
-            /* nota: o VfsNode em si nao e devolvido ao pool (allocacao
-               simples por bump) - aceitavel para um kernel didatico;
-               um VFS de producao usaria free-list de nos tambem. */
-            return true;
-        }
-        prev = current;
-        current = current->nextSibling;
+    if (node == nullptr || node->builtin || node->firstChild != nullptr) return false;
+    unlink(node);
+    kernelHeapFree(node->dataBuffer);
+    node->nextSibling = freeNodes;
+    freeNodes = node;
+    freeNodeCount++;
+    return true;
+}
+
+bool Vfs::isInside(const VfsNode* node, const VfsNode* ancestor) {
+    for (; node != nullptr; node = node->parent) {
+        if (node == ancestor) return true;
     }
     return false;
 }
 
+bool Vfs::moveNode(VfsNode* node, VfsNode* newParent, const char* newName) {
+    IrqSafeLockGuard guard(vfsLock);
+
+    if (node->builtin || newParent->type != VfsNodeType::Directory) return false;
+    if (!isValidName(newName) || findChildByName(newParent, newName) != nullptr) return false;
+    if (isInside(newParent, node)) return false; /* diretorio para dentro de si mesmo */
+    unlink(node);
+    copyStringBounded(node->name, newName, MAX_FILENAME_LEN);
+    node->parent = newParent;
+    node->nextSibling = newParent->firstChild;
+    newParent->firstChild = node;
+    return true;
+}
+
+u32 Vfs::usedNodes() {
+    return nodePoolUsed - freeNodeCount;
+}
+
 s32 Vfs::writeFile(VfsNode* file, const u8* data, u32 length, bool append) {
-    SpinlockGuard guard(vfsLock);
+    IrqSafeLockGuard guard(vfsLock);
 
     if (file == nullptr || file->type != VfsNodeType::File) return -1;
 
@@ -221,7 +269,7 @@ s32 Vfs::writeFile(VfsNode* file, const u8* data, u32 length, bool append) {
 }
 
 s32 Vfs::readFile(VfsNode* file, u8* outBuffer, u32 maxLength) {
-    SpinlockGuard guard(vfsLock);
+    IrqSafeLockGuard guard(vfsLock);
 
     if (file == nullptr || file->type != VfsNodeType::File) return -1;
 

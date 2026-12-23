@@ -1,5 +1,10 @@
+/**
+ * @file scheduler.cpp
+ * @brief Implementacao do scheduler (API documentada em scheduler.h).
+ * @author Érick Radmann
+ */
+
 #include "scheduler.h"
-#include "uartDriver.h"
 #include "kernelHeap.h"
 
 Thread Scheduler::threadTable[MAX_THREADS];
@@ -10,6 +15,10 @@ bool Scheduler::schedulerStarted[NUM_CORES] = { false, false };
 
 static u32 nextThreadIdCounter = 1;
 
+/**
+ * @brief Primeiro codigo de toda thread (bootAsm.S).
+ * @author Érick Radmann
+ */
 extern "C" void threadTrampolineAsm();
 
 void Scheduler::init() {
@@ -19,8 +28,10 @@ void Scheduler::init() {
 }
 
 s32 Scheduler::createThread(const char* name, ThreadEntryFunc entry, void* arg,
-                             u32 priority, u32 stackSize, u32 pinnedCore) {
+                             u32 priority, u32 stackSize, u32 pinnedCore,
+                             bool critical) {
     IrqSafeLockGuard guard(schedulerLock);
+    reapZombiesLocked();
 
     s32 freeSlot = -1;
     for (u32 i = 0; i < MAX_THREADS; i++) {
@@ -41,23 +52,22 @@ s32 Scheduler::createThread(const char* name, ThreadEntryFunc entry, void* arg,
         return -1;
     }
 
-    for (u32 i = 0; i < 16; i++) {
-        t.context.a[i] = 0;
+    for (u32 i = 0; i < sizeof(ThreadContext) / sizeof(u32); i++) {
+        ((u32*)&t.context)[i] = 0;
     }
     /* a1 = stack pointer inicial (topo, alinhado, com margem de 16 bytes
        reservada conforme convencao Xtensa) */
     u32 stackTop = (u32)(stack + stackSize);
     stackTop &= ~0xFu;
     t.context.a[1] = stackTop - 16;
-    /* a0 = endereco de retorno: usamos um trampolim que chama entryFunc(arg)
-       e depois chama exitCurrentThread() automaticamente caso a funcao volte */
-    t.context.a[0] = (u32)&threadTrampolineAsm;
+    /* a thread comeca no trampolim, que chama entryFunc(arg) e depois
+       exitCurrentThread() caso a funcao retorne */
+    t.context.pc = (u32)&threadTrampolineAsm;
     /* convencao propria: a2 = entryFunc, a3 = arg (o trampolim le esses dois
        registradores antes de chamar) */
     t.context.a[2] = (u32)entry;
     t.context.a[3] = (u32)arg;
-    t.context.sar = 0;
-    t.context.ps = 0; /* call0 ABI, interrupcoes habilitadas ao rodar (INTLEVEL=0) */
+    t.context.ps = 0x10; /* EXCM=1 ate o rfe, que o limpa; INTLEVEL=0 */
 
     t.state = ThreadState::Ready;
     t.basePriority = priority > SCHEDULER_MAX_PRIORITY ? SCHEDULER_MAX_PRIORITY : priority;
@@ -70,6 +80,8 @@ s32 Scheduler::createThread(const char* name, ThreadEntryFunc entry, void* arg,
     t.stackSize = stackSize;
     t.entryFunc = entry;
     t.entryArg = arg;
+    t.cpuTicks = 0;
+    t.critical = critical;
     t.timeSliceTicksLeft = SCHEDULER_DEFAULT_TIMESLICE_TICKS;
 
     return (s32)t.threadId;
@@ -101,7 +113,7 @@ Thread* Scheduler::selectNextReadyThread(u32 coreId) {
         u32 i = (startFrom + offset) % MAX_THREADS;
         Thread& t = threadTable[i];
 
-        if (t.state == ThreadState::Sleeping && t.sleepUntilTick <= globalTickCount) {
+        if (t.state == ThreadState::Sleeping && (s32)(globalTickCount - t.sleepUntilTick) >= 0) {
             t.state = ThreadState::Ready;
         }
 
@@ -145,6 +157,7 @@ void Scheduler::onTimerTickFromIsr(ThreadContext* interruptedCtx, u32 coreId) {
 
     Thread* current = currentThreadOnCore(coreId);
     if (current != nullptr && current->state == ThreadState::Running) {
+        current->cpuTicks++;
         if (current->timeSliceTicksLeft > 0) {
             current->timeSliceTicksLeft--;
         }
@@ -190,16 +203,17 @@ void Scheduler::onTimerTickFromIsr(ThreadContext* interruptedCtx, u32 coreId) {
     u32 nextIndex = (u32)(next - threadTable);
     currentThreadIndex[coreId] = nextIndex;
 
-    schedulerLock.release();
-
-    /* copia o contexto interrompido (que veio da pilha scratch da ISR)
-       para dentro do slot da thread anterior (se havia uma), e troca
-       o proprio scratch pelo contexto da nova thread - assim quando o
-       trampolim de ISR fizer o restore, ele restaura a NOVA thread. */
+    /* troca o scratch da ISR pelo contexto da nova thread; o trampolim
+       assembly restaura o que estiver la. Dentro do lock: a thread anterior ja
+       esta Ready e o outro core nao pode pega-la com contexto antigo. */
     if (current != nullptr) {
+        /* esta ISR ainda usa a stack da zumbi: so libera daqui a 2 ticks */
+        if (current->state == ThreadState::Zombie) current->sleepUntilTick = globalTickCount + 2;
         copyThreadContext(&current->context, interruptedCtx);
     }
     copyThreadContext(interruptedCtx, &next->context);
+
+    schedulerLock.release();
 }
 
 void Scheduler::yield() {
@@ -217,13 +231,12 @@ void Scheduler::yield() {
 }
 
 void Scheduler::sleepTicks(u32 ticks) {
-    u32 coreId;
-    __asm__ volatile("rsr.prid %0; extui %0,%0,13,1" : "=r"(coreId));
-
     {
-        IrqSafeLockGuard guard(schedulerLock);
+        IrqSafeLockGuard guard(schedulerLock); /* antes do PRID: evita migrar de core */
+        u32 coreId;
+        __asm__ volatile("rsr.prid %0; extui %0,%0,13,1" : "=r"(coreId));
         Thread* current = currentThreadOnCore(coreId);
-        if (current != nullptr) {
+        if (current != nullptr && current->state == ThreadState::Running) { /* pode ter levado kill */
             current->state = ThreadState::Sleeping;
             current->sleepUntilTick = globalTickCount + ticks;
             current->timeSliceTicksLeft = 0;
@@ -234,11 +247,10 @@ void Scheduler::sleepTicks(u32 ticks) {
 }
 
 void Scheduler::exitCurrentThread() {
-    u32 coreId;
-    __asm__ volatile("rsr.prid %0; extui %0,%0,13,1" : "=r"(coreId));
-
     {
-        IrqSafeLockGuard guard(schedulerLock);
+        IrqSafeLockGuard guard(schedulerLock); /* antes do PRID: evita migrar de core */
+        u32 coreId;
+        __asm__ volatile("rsr.prid %0; extui %0,%0,13,1" : "=r"(coreId));
         Thread* current = currentThreadOnCore(coreId);
         if (current != nullptr) {
             current->state = ThreadState::Zombie;
@@ -251,37 +263,58 @@ void Scheduler::exitCurrentThread() {
     }
 }
 
-void Scheduler::listThreads() {
-    UartDriver::putStringLine("ID  NOME              PRIO(base/eff) ESTADO      CORE");
+Thread* Scheduler::findThread(u32 threadId) {
     for (u32 i = 0; i < MAX_THREADS; i++) {
         Thread& t = threadTable[i];
-        if (t.state == ThreadState::Unused) continue;
-
-        UartDriver::putU32(t.threadId);
-        UartDriver::putString("   ");
-        UartDriver::putString(t.name ? t.name : "?");
-        UartDriver::putString("  ");
-        UartDriver::putU32(t.basePriority);
-        UartDriver::putString("/");
-        UartDriver::putU32(t.effectivePriority);
-        UartDriver::putString("  ");
-
-        switch (t.state) {
-            case ThreadState::Ready:    UartDriver::putString("READY   "); break;
-            case ThreadState::Running:  UartDriver::putString("RUNNING "); break;
-            case ThreadState::Blocked:  UartDriver::putString("BLOCKED "); break;
-            case ThreadState::Sleeping: UartDriver::putString("SLEEPING"); break;
-            case ThreadState::Zombie:   UartDriver::putString("ZOMBIE  "); break;
-            default: break;
+        if (t.threadId == threadId && t.state != ThreadState::Unused && t.state != ThreadState::Zombie) {
+            return &t;
         }
-        UartDriver::putString("  ");
-        if (t.assignedCore == SCHEDULER_ANY_CORE) {
-            UartDriver::putString("ANY");
-        } else {
-            UartDriver::putU32(t.assignedCore);
-        }
-        UartDriver::putString("\r\n");
     }
+    return nullptr;
+}
+
+void Scheduler::reapZombiesLocked() {
+    for (u32 i = 0; i < MAX_THREADS; i++) {
+        Thread& t = threadTable[i];
+        if (t.state != ThreadState::Zombie) continue;
+        if (i == currentThreadIndex[CORE_PRO] || i == currentThreadIndex[CORE_APP]) continue;
+        if ((s32)(globalTickCount - t.sleepUntilTick) < 0) continue;
+        kernelHeapFree(t.stackBase);
+        t.state = ThreadState::Unused;
+    }
+}
+
+void Scheduler::reapZombies() {
+    IrqSafeLockGuard guard(schedulerLock);
+    reapZombiesLocked();
+}
+
+bool Scheduler::snapshotThread(u32 slot, Thread* out) {
+    IrqSafeLockGuard guard(schedulerLock);
+    if (slot >= MAX_THREADS || threadTable[slot].state == ThreadState::Unused) return false;
+    *out = threadTable[slot];
+    return true;
+}
+
+Scheduler::Result Scheduler::killThread(u32 threadId) {
+    IrqSafeLockGuard guard(schedulerLock);
+    Thread* t = findThread(threadId);
+    if (t == nullptr) return Result::NotFound;
+    if (t->critical) return Result::Critical;
+    /* se estiver rodando no outro core, sai da CPU no proximo tick dele */
+    t->state = ThreadState::Zombie;
+    t->sleepUntilTick = globalTickCount;
+    return Result::Ok;
+}
+
+Scheduler::Result Scheduler::setPriority(u32 threadId, u32 priority) {
+    IrqSafeLockGuard guard(schedulerLock);
+    Thread* t = findThread(threadId);
+    if (t == nullptr) return Result::NotFound;
+    if (t->critical) return Result::Critical;
+    t->basePriority = priority > SCHEDULER_MAX_PRIORITY ? SCHEDULER_MAX_PRIORITY : priority;
+    t->effectivePriority = t->basePriority;
+    return Result::Ok;
 }
 
 ATTR_NORETURN void Scheduler::startSchedulingOnThisCore() {

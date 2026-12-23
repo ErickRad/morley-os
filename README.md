@@ -23,9 +23,13 @@ sucesso usando o toolchain oficial `xtensa-esp32-elf-gcc 12.2.0`.
   `kernel/kernelHeap.cpp`.
 - VFS em memoria com diretorios, arquivos, paths relativos/absolutos -
   `fs/vfs.cpp`.
-- **Shell interativo via UART0** (115200 baud) - `ls`, `cd`, `pwd`,
-  `mkdir`, `touch`, `rm`, `cat`, `write`, `append`, `ps`, `meminfo`,
-  `run`, `echo`, `uptime`.
+- **Shell interativo via UART0** (115200 baud) com cerca de 40 comandos
+  (`help` lista todos): arquivos, tarefas (`ps`, `kill`, `renice`), pinos
+  (`gpio`, `blink`), registradores (`peek`, `poke`), pipes (`|`),
+  redirecionamento (`>`, `>>`), aspas, historico (setas) e Ctrl+C.
+- **Diretorios no estilo Unix**: `/bin /dev /etc /home /proc /tmp /var`.
+  `/dev/gpioN` e `/dev/led` controlam pinos (`echo 1 > /dev/led`) e
+  `/proc` mostra o estado do kernel. Tudo fica na RAM e some no reset.
 - Driver de timer (Timer Group 0) para gerar o tick do scheduler.
 
 ## Como compilar
@@ -60,104 +64,29 @@ Ideal para iterar rapido durante desenvolvimento. Carrega o kernel
 direto na RAM e ja executa, sem gravar nada na flash:
 
 ```bash
-make flash          # gera a imagem RAM e faz load-ram via esptool
+make run-ram        # gera a imagem e faz load-ram via esptool
 make monitor         # abre o monitor serial (Ctrl+] para sair)
 ```
 
-Abra o monitor **antes** de rodar `make flash` se quiser ver o log de
-boot completo desde a primeira linha - senao voce so ve o que acontece
-depois de conectar.
+O monitor so mostra o que acontece depois de conectar; aperte Enter para
+ver o prompt.
 
 ### Opcao B - Flash (permanente, sobrevive a reset/power-cycle)
 
-Este e o fluxo para ter o kernel carregando sozinho toda vez que a
-placa liga. A ESP32 exige um bootloader de 2o estagio gravado em
-`0x1000` (o ROM bootloader dentro do chip nao sabe carregar uma
-aplicacao sozinho - ele so sabe carregar e pular para esse 2o estagio,
-que por sua vez le a tabela de particoes em `0x8000` e copia o kernel,
-gravado em `0x10000`, para IRAM/DRAM). Em vez de escrever esse
-bootloader do zero (o que exigiria confirmar enderecos exatos de
-funcoes da ROM da Espressif que nao encontrei documentados com
-confianca suficiente para arriscar), este projeto usa os binarios
-pre-compilados e oficiais da propria Espressif, do repositorio
-`espressif/esp-nuttx-bootloader` - o mesmo mecanismo que o NuttX RTOS
-usa para rodar seu proprio kernel na ESP32 sem depender do ESP-IDF.
-
-Baixe o bootloader e a tabela de particoes uma unica vez (ja incluidos
-neste pacote em `esp-bins/`; se precisar rebaixar):
-
 ```bash
-mkdir -p esp-bins
-curl -L -o esp-bins/bootloader-esp32.bin \
-  "https://github.com/espressif/esp-nuttx-bootloader/releases/download/latest/bootloader-esp32.bin"
-curl -L -o esp-bins/partition-table-esp32.bin \
-  "https://github.com/espressif/esp-nuttx-bootloader/releases/download/latest/partition-table-esp32.bin"
+make flash
 ```
 
-Depois, grave tudo de uma vez (bootloader + tabela de particoes +
-kernel) com:
+Grava a imagem em `0x1000`, onde a ROM do chip procura o bootloader de 2o
+estagio. A imagem cabe inteira na RAM, entao a propria ROM a carrega e
+executa: nao ha bootloader separado nem tabela de particoes. **Isso
+substitui o bootloader de qualquer projeto que ja esteja na placa.**
 
-```bash
-make flash-persistent
-```
+## Estado em hardware real
 
-Isso e necessario apenas na primeira vez (ou sempre que voce quiser
-trocar o bootloader/tabela de particoes). Para atualizacoes seguintes
-do seu kernel, gravar so a aplicacao e suficiente:
-
-```bash
-esptool --chip esp32 --port /dev/ttyUSB0 write-flash \
-  --flash-mode dio --flash-freq 40m --flash-size 4MB \
-  0x10000 build/out/kernel_app.bin
-```
-
-Depois de qualquer um dos dois, `make monitor` mostra a saida serial
-normalmente, e o log de boot completo aparece a cada power-cycle ou
-reset (botao EN/RST da placa), sem precisar rodar `make flash` de novo.
-
-**Watchdog RTC**: o bootloader de 2o estagio deixa o RTC Watchdog
-("modo flashboot") ativo como protecao contra falhas de leitura da
-flash. O kernel desabilita isso explicitamente logo na primeira linha
-de `kernelBootCore0()` (`disableFlashbootWatchdog()`, em
-`kernel/kernelMain.cpp`) - sem esse passo, a placa reiniciaria sozinha
-em loop se o boot demorasse mais que o timeout configurado pelo
-bootloader. Os offsets de registrador usados ali foram confirmados
-diretamente contra o arquivo-fonte oficial
-`components/soc/esp32/register/soc/rtc_cntl_reg.h` do repositorio
-`espressif/esp-idf` (branch master).
-
-**Compatibilidade de flash mode/freq**: a imagem do kernel
-(`kernel_app.bin`, gerada por `make build/out/kernel_app.bin` ou como
-parte de `make flash-persistent`) usa `--flash-mode dio --flash-freq
-40m`, os mesmos parametros do bootloader baixado. Isso foi validado
-localmente: o `esptool merge-bin` nao acusou nenhum conflito de offset
-ou incompatibilidade entre bootloader, tabela de particoes e a imagem
-do kernel.
-
-## ATENCAO: unico ponto pendente antes de rodar em hardware real
-
-Em `drivers/timerDriver.cpp` ha um comentario grande e explicito sobre
-o **Interrupt Matrix** da ESP32: o roteamento da interrupcao do
-Timer Group 0 (fonte de interrupcao) para uma linha fisica de IRQ da
-CPU exige escrever em um registrador cujo endereco exato eu nao
-consegui confirmar com certeza suficiente contra a revisao mais atual
-do Technical Reference Manual da Espressif - entao, em vez de arriscar
-um endereco de memoria incorreto (que poderia gravar em local errado
-do hardware), deixei essa etapa como TODO explicito, com instrucoes de
-como completa-la corretamente.
-
-**Sem esse passo**: o kernel compila, linka, e roda (boot, VFS, shell
-via UART, threads sendo criadas) - mas o scheduler NAO faz preempcao
-automatica por tempo, porque a interrupcao do timer nunca chega a CPU.
-O `yield()` cooperativo (chamado pelo shell enquanto espera bytes da
-UART, e pelas threads de demonstracao) ainda funciona normalmente,
-entao o sistema multithread continua funcional em modo cooperativo.
-
-Como completar: abra o ESP32 Technical Reference Manual, capitulo
-"Interrupt Matrix", localize o registrador de mapeamento da fonte
-`TG0_T0` para o PRO_CPU/APP_CPU, e escreva ali o numero da linha de
-interrupcao (recomendado: linha 1, Level 1, mesmo nivel configurado no
-`VECBASE`). Os passos exatos estao comentados no arquivo.
+Testado num DevKit V1 (ESP32-D0WD-V3 rev 3.1), carregado na RAM: boot,
+shell via UART, tick de 1000 Hz nos dois cores (TG0 no core 0, TG1 no
+core 1), threads preemptivas nos dois cores, GPIO e boot pela flash.
 
 ## Limitacoes conhecidas / proximos passos
 
@@ -167,9 +96,6 @@ interrupcao (recomendado: linha 1, Level 1, mesmo nivel configurado no
   "bare-metal puro" para linkar aqui sem reimplementar uma camada de
   compatibilidade equivalente ao FreeRTOS. Ver discussao no inicio da
   conversa que gerou este projeto.
-- VFS: remocao de arquivo nao devolve o `VfsNode` ao pool (apenas o
-  buffer de dados e liberado) - aceitavel para um kernel didatico, mas
-  um VFS de producao usaria free-list de nos tambem.
 - Baud rate da UART usa apenas divisor inteiro (sem parte fracionaria)
   - erro desprezivel (<0.3%) para baud rates comuns, documentado em
     `drivers/uartDriver.cpp`.

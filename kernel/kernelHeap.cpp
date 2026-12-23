@@ -1,6 +1,16 @@
+/**
+ * @file kernelHeap.cpp
+ * @brief Heap first-fit com juncao de blocos livres.
+ * @author Érick Radmann
+ */
+
 #include "kernelHeap.h"
 #include "spinlock.h"
 
+/**
+ * @brief Cabecalho gravado antes de cada bloco.
+ * @author Érick Radmann
+ */
 struct HeapBlockHeader {
     u32 size;              /* tamanho utilizavel (sem contar o header) */
     bool isFree;
@@ -29,6 +39,13 @@ extern "C" void kernelHeapInit(u8* heapStart, u32 heapSize) {
     totalUsed = 0;
 }
 
+/**
+ * @brief Arredonda para cima.
+ * @param value valor
+ * @param alignment potencia de 2
+ * @return valor alinhado
+ * @author Érick Radmann
+ */
 static u32 alignUp(u32 value, u32 alignment) {
     return (value + (alignment - 1)) & ~(alignment - 1);
 }
@@ -36,7 +53,7 @@ static u32 alignUp(u32 value, u32 alignment) {
 extern "C" u8* kernelHeapAlloc(u32 size, u32 alignment) {
     if (alignment == 0) alignment = 4;
 
-    SpinlockGuard guard(heapLock);
+    IrqSafeLockGuard guard(heapLock);
 
     HeapBlockHeader* block = heapListHead;
     while (block != nullptr) {
@@ -75,6 +92,11 @@ extern "C" u8* kernelHeapAlloc(u32 size, u32 alignment) {
     return nullptr; /* sem memoria disponivel */
 }
 
+/**
+ * @brief Junta o bloco com o seguinte, se este estiver livre.
+ * @param block bloco do heap
+ * @author Érick Radmann
+ */
 static void tryCoalesceWithNext(HeapBlockHeader* block) {
     if (block->next != nullptr && block->next->isFree) {
         HeapBlockHeader* nextBlock = block->next;
@@ -89,7 +111,7 @@ static void tryCoalesceWithNext(HeapBlockHeader* block) {
 extern "C" void kernelHeapFree(u8* ptr) {
     if (ptr == nullptr) return;
 
-    SpinlockGuard guard(heapLock);
+    IrqSafeLockGuard guard(heapLock);
 
     /* varre a lista procurando o bloco cujo espaco de dados contem ptr,
        pois pode haver padding de alinhamento entre o header e ptr */
@@ -113,7 +135,7 @@ extern "C" void kernelHeapFree(u8* ptr) {
 }
 
 extern "C" u32 kernelHeapFreeBytes() {
-    SpinlockGuard guard(heapLock);
+    IrqSafeLockGuard guard(heapLock);
     u32 free = 0;
     HeapBlockHeader* block = heapListHead;
     while (block != nullptr) {
@@ -124,6 +146,6 @@ extern "C" u32 kernelHeapFreeBytes() {
 }
 
 extern "C" u32 kernelHeapUsedBytes() {
-    SpinlockGuard guard(heapLock);
+    IrqSafeLockGuard guard(heapLock);
     return totalUsed;
 }

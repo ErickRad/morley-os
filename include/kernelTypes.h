@@ -1,3 +1,9 @@
+/**
+ * @file kernelTypes.h
+ * @brief Tipos inteiros, limites do kernel e acesso a registradores.
+ * @author Érick Radmann
+ */
+
 #pragma once
 
 #include <stdint.h>
@@ -34,20 +40,43 @@ typedef int64_t  s64;
 #define MAX_DIR_ENTRIES 64
 #define SHELL_LINE_MAX 256
 #define SHELL_HISTORY_MAX 16
-#define SHELL_MAX_ARGS 16
 
+/**
+ * @brief Escreve 32 bits em um registrador.
+ * @param address endereco
+ * @param value valor
+ * @author Érick Radmann
+ */
 static inline void writeReg32(u32 address, u32 value) {
     *(volatile u32*)address = value;
 }
 
+/**
+ * @brief Le 32 bits de um registrador.
+ * @param address endereco
+ * @return valor lido
+ * @author Érick Radmann
+ */
 static inline u32 readReg32(u32 address) {
     return *(volatile u32*)address;
 }
 
+/**
+ * @brief Liga bits de um registrador (leitura, OR e escrita; nao e atomico).
+ * @param address endereco
+ * @param mask bits afetados
+ * @author Érick Radmann
+ */
 static inline void setRegBits(u32 address, u32 mask) {
     *(volatile u32*)address |= mask;
 }
 
+/**
+ * @brief Desliga bits de um registrador (leitura, AND e escrita; nao e atomico).
+ * @param address endereco
+ * @param mask bits afetados
+ * @author Érick Radmann
+ */
 static inline void clearRegBits(u32 address, u32 mask) {
     *(volatile u32*)address &= ~mask;
 }
