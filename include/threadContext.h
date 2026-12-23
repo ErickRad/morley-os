@@ -87,6 +87,15 @@ extern "C" {
      */
     u32  casWordAsm(volatile u32* addr, u32 expected, u32 desired);
 
+    /**
+     * @brief Calls a function built for the windowed ABI, with interrupts blocked on this core.
+     * @param function address of the function
+     * @param argument its first argument
+     * @return value returned by the function
+     * @author Érick Radmann
+     */
+    s32  windowedCallAsm(u32 function, u32 argument);
+
     /* ISR scratch buffers (one per core), referenced by the assembly of
        the level 1 interrupt trampoline. Defined in interruptCore.cpp */
     extern ThreadContext isrScratchCore0;

@@ -192,8 +192,72 @@ _bssClearedFlag:
 
 _vectorsStart:
 
+    /* Window overflow/underflow for 4, 8 and 12 registers, as defined by the
+       windowed ABI. Only used inside windowedCallAsm: the kernel has PS.WOE=0. */
     .org 0x000
-    j _haltTrap          /* window vectors: PS.WOE=0, never used */
+    s32e a0, a5, -16
+    s32e a1, a5, -12
+    s32e a2, a5, -8
+    s32e a3, a5, -4
+    rfwo
+    .org 0x040
+    l32e a0, a5, -16
+    l32e a1, a5, -12
+    l32e a2, a5, -8
+    l32e a3, a5, -4
+    rfwu
+    .org 0x080
+    s32e a0, a9, -16
+    l32e a0, a1, -12
+    s32e a1, a9, -12
+    s32e a2, a9, -8
+    s32e a3, a9, -4
+    s32e a4, a0, -32
+    s32e a5, a0, -28
+    s32e a6, a0, -24
+    s32e a7, a0, -20
+    rfwo
+    .org 0x0C0
+    l32e a0, a9, -16
+    l32e a1, a9, -12
+    l32e a2, a9, -8
+    l32e a7, a1, -12
+    l32e a3, a9, -4
+    l32e a4, a7, -32
+    l32e a5, a7, -28
+    l32e a6, a7, -24
+    l32e a7, a7, -20
+    rfwu
+    .org 0x100
+    s32e a0, a13, -16
+    l32e a0, a1, -12
+    s32e a1, a13, -12
+    s32e a2, a13, -8
+    s32e a3, a13, -4
+    s32e a4, a0, -48
+    s32e a5, a0, -44
+    s32e a6, a0, -40
+    s32e a7, a0, -36
+    s32e a8, a0, -32
+    s32e a9, a0, -28
+    s32e a10, a0, -24
+    s32e a11, a0, -20
+    rfwo
+    .org 0x140
+    l32e a0, a13, -16
+    l32e a1, a13, -12
+    l32e a2, a13, -8
+    l32e a11, a1, -12
+    l32e a3, a13, -4
+    l32e a4, a11, -48
+    l32e a5, a11, -44
+    l32e a6, a11, -40
+    l32e a7, a11, -36
+    l32e a8, a11, -32
+    l32e a9, a11, -28
+    l32e a10, a11, -24
+    l32e a11, a11, -20
+    rfwu
     .org 0x180
     j _haltTrap          /* level 2 */
     .org 0x1C0
@@ -415,6 +479,57 @@ _level1InterruptHandler:
 /* -------------------------------------------------------------------------- */
 /* Context switching                                                          */
 /* -------------------------------------------------------------------------- */
+
+    .align 4
+
+    .global windowedCallAsm
+    .type windowedCallAsm, @function
+
+/**
+ * @brief Calls a function built for the windowed ABI, with interrupts blocked on this core.
+ *
+ * Interrupts stay blocked because the kernel saves only 16 registers per thread.
+ * @param function a2
+ * @param argument a3
+ * @return a2: value returned by the function
+ * @author Érick Radmann
+ */
+windowedCallAsm:
+    addi a1, a1, -64
+    s32i a0, a1, 32
+    s32i a12, a1, 36
+    s32i a13, a1, 40
+    s32i a14, a1, 44
+    s32i a15, a1, 48
+
+    rsil a7, 5
+    addi a8, a1, 32      /* a4-a7 of this frame may be spilled at a1+0..15 */
+    addi a9, a1, -12     /* where the overflow vector looks for our caller's stack */
+    s32i a8, a9, 0
+
+    rsr.windowbase a8    /* only the current window is live */
+    ssl a8
+    movi a9, 1
+    sll a9, a9
+    wsr.windowstart a9
+    rsync
+    movi a8, 0x40025     /* PS: WOE=1, UM=1, INTLEVEL=5 */
+    wsr.ps a8
+    rsync
+
+    mov a10, a3
+    callx8 a2
+
+    wsr.ps a7
+    rsync
+    mov a2, a10
+    l32i a0, a1, 32
+    l32i a12, a1, 36
+    l32i a13, a1, 40
+    l32i a14, a1, 44
+    l32i a15, a1, 48
+    addi a1, a1, 64
+    ret
 
     .align 4
 

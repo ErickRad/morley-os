@@ -6,6 +6,7 @@
 
 #include "shell.h"
 #include "vfs.h"
+#include "wifi.h"
 #include "uartDriver.h"
 #include "scheduler.h"
 #include "kernelHeap.h"
@@ -1368,6 +1369,31 @@ static void cmdAi(u32 argc, char* argv[]) {
 }
 
 /**
+ * @brief wifi command: lists the networks in range.
+ * @author Érick Radmann
+ */
+static void cmdWifi(u32, char* argv[]) {
+    if (!strEqual(argv[1], "scan")) return fail("wifi", "unknown action (scan)");
+    static Wifi::Network networks[24];
+    u32 count = 0;
+    const char* problem = Wifi::scan(networks, sizeof(networks) / sizeof(networks[0]), &count);
+    if (problem != nullptr) return fail("wifi", problem);
+    outLine("CH  SIGNAL   SECURITY  BSSID         NAME");
+    for (u32 i = 0; i < count; i++) {
+        const Wifi::Network& n = networks[i];
+        if (n.channel < 10) outChar(' ');
+        outU32(n.channel);
+        out("  -");
+        outU32((u32)-n.rssi);
+        out(n.rssi > -10 ? "   dBm  " : n.rssi > -100 ? "  dBm  " : " dBm  ");
+        out(n.secured ? "yes       " : "open      ");
+        for (u8 byte : n.bssid) outHex(byte, 2);
+        out("  ");
+        outLine(n.name[0] != '\0' ? n.name : "(hidden)");
+    }
+}
+
+/**
  * @brief dmesg command: shows the kernel log.
  * @author Érick Radmann
  */
@@ -1448,6 +1474,7 @@ const Command commands[] = {
     { "gpio",     cmdGpio,     0, "gpio [pin] [in|up|down|0|1|toggle]", "read or control pins" },
     { "blink",    cmdBlink,    0, "blink [pin] [ms]",            "blink a pin in the background" },
     { "ai",       cmdAi,       0, "ai [-n N] [-t %] [-s N] [text]", "continue a text with the local language model" },
+    { "wifi",     cmdWifi,     1, "wifi scan",                    "list the Wi-Fi networks in range" },
     { "peek",     cmdPeek,     1, "peek <address> [words]",   "read registers or memory" },
     { "poke",     cmdPoke,     2, "poke <address> <value>",      "write to a register or memory" },
     { "random",   cmdRandom,   0, "random",                       "hardware random number" },

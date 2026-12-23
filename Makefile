@@ -58,6 +58,7 @@ SRCS_C_CXX := \
     crypto/crc32.cpp \
     ai/llama.cpp \
     net/sshServer.cpp \
+    net/wifi.cpp \
     fs/vfs.cpp \
     shell/shell.cpp
 
@@ -77,7 +78,7 @@ OBJS += $(patsubst %.S,$(BUILD_DIR)/%.o,$(SRCS_ASM))
 ESPTOOL := esptool
 PORT ?= /dev/ttyUSB0
 
-.PHONY: all clean checktoolchain flash flash-erase flash-model run-ram monitor
+.PHONY: all clean checktoolchain flash flash-erase flash-model radio flash-radio run-ram monitor
 
 all: checktoolchain $(TARGET).elf $(TARGET).bin $(TARGET)_esp.bin
 	$(SIZE) $(TARGET).elf
@@ -156,6 +157,25 @@ flash: $(TARGET)_esp.bin
 # language model used by the ai command (address must match ai/llama.cpp)
 flash-model:
 	$(ESPTOOL) --chip esp32 --port $(PORT) write-flash 0x240000 models/stories260K.mlm
+
+# radio module: Espressif's PHY library (windowed ABI) plus a small bridge, kept out of the kernel image
+RADIO_LIBS ?= $(HOME)/.platformio/packages/framework-arduinoespressif32-libs/esp32
+RADIO      := $(OUT_DIR)/radio
+
+radio: $(RADIO).mrf
+
+$(RADIO).mrf: radio/radioModule.c radio/phyInitData.h radio/radio.ld tools/make-radio.py
+	@mkdir -p $(OUT_DIR)
+	$(CC) -mabi=windowed -mlongcalls -mtext-section-literals -ffreestanding -std=c11 -Wall -Wextra -Os \
+		-ffunction-sections -fdata-sections -nostdlib -Wl,--gc-sections -Wl,-e,radioEntry \
+		-Wl,-T,radio/radio.ld -Wl,-Map,$(RADIO).map radio/radioModule.c -L$(RADIO_LIBS)/lib \
+		-Wl,--start-group -lpp -lphy -lrtc -lgcc -Wl,--end-group \
+		-Wl,$(RADIO_LIBS)/ld/esp32.rom.ld -Wl,$(RADIO_LIBS)/ld/esp32.rom.libc-funcs.ld -o $(RADIO).elf
+	tools/make-radio.py $(RADIO).elf $(OBJCOPY) $@
+
+# address must match net/wifi.cpp
+flash-radio: $(RADIO).mrf
+	$(ESPTOOL) --chip esp32 --port $(PORT) write-flash 0x2A0000 $<
 
 # runs from RAM without writing the flash; gone at the next reset
 run-ram: $(TARGET)_esp.bin

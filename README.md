@@ -34,6 +34,7 @@ chip's ROM loads it straight into RAM and it runs from there.
   `/dev/gpioN` and `/dev/led` control pins (`echo 1 > /dev/led`) and `/proc`
   shows the state of the kernel. Files live in RAM; `sync` (or `reboot`) saves a
   copy to flash, which is restored at boot. `/tmp` is not saved.
+- **Wi-Fi scan** (`wifi scan`): receive only for now (see below).
 - **SSH server** on the chip itself, through the serial port (see below).
 - Timer driver (Timer Groups 0 and 1) that generates the scheduler tick on each
   core.
@@ -103,6 +104,24 @@ and writes short children's stories in English at about 15 to 18 tokens per
 second. **It is not an assistant**: it does not answer questions. The weights are
 read from flash for every token, because they do not fit in RAM.
 
+## Wi-Fi
+
+```bash
+make flash-radio     # once: builds the radio module and writes it to flash at 0x2A0000
+```
+
+`wifi scan` lists the networks in range, with channel, signal and whether they
+are secured. **That is all for now**: Morley cannot transmit or join a network yet.
+
+- The radio is calibrated by Espressif's closed library (`libphy`, with parts of
+  `libpp`; Apache-2.0). It uses another calling convention (the windowed ABI), so
+  it is built as a separate 47 KB module (`radio/`), loaded from flash on the first
+  scan and entered through `windowedCallAsm` in `boot/bootAsm.S`. `make radio` takes
+  the libraries from PlatformIO's `framework-arduinoespressif32-libs` package.
+- Receiving frames is Morley's own code (`net/wifi.cpp`), based on the registers
+  documented by [esp32-open-mac](https://github.com/esp32-open-mac/esp32-open-mac) (MIT).
+- After the first scan the radio stays on until the next reboot.
+
 ## SSH
 
 The SSH server runs on the ESP32 and uses the USB port as its transport.
@@ -133,13 +152,12 @@ tools/morley-ssh.py --listen 0.0.0.0:2222                      # accept the netw
 
 Tested on a DevKit V1 (ESP32-D0WD-V3 rev 3.1) at 240 MHz: boot, UART shell,
 1000 Hz tick and preemptive threads on both cores (TG0 on core 0, TG1 on core 1),
-GPIO, booting from flash, files in flash, SSH and the language model.
+GPIO, booting from flash, files in flash, SSH, the language model and Wi-Fi scan.
 
 ## Known limitations
 
-- **WiFi and Bluetooth are not included.** Espressif's libraries are closed
-  binaries that depend on an RTOS and use the "windowed" ABI; this kernel uses
-  CALL0.
+- **Wi-Fi only receives**: no transmitting, joining networks or TCP/IP. There is
+  no Bluetooth.
 - The UART baud rate uses only an integer divider (no fractional part). The error
   is negligible (below 0.3%) at common baud rates.
 - Keys typed while `ai` or `sleep` is running are lost, except Ctrl+C.

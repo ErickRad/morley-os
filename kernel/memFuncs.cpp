@@ -78,6 +78,19 @@ extern "C" u64 __lshrdi3(u64 value, int shift) {
 }
 
 /**
+ * @brief Reverses the byte order of a 32-bit value.
+ * @param value value
+ * @return reversed value
+ * @author Érick Radmann
+ */
+extern "C" u32 __bswapsi2(u32 value) {
+    /* in C, GCC recognises the pattern and turns it into a call to this same function */
+    u32 t;
+    __asm__("ssai 8; srli %0, %1, 16; src %0, %0, %1; src %0, %0, %0; src %0, %1, %0" : "=&r"(t) : "r"(value));
+    return t;
+}
+
+/**
  * @brief Reverses the byte order of a 64-bit value.
  * @param value value
  * @return reversed value

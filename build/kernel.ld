@@ -2,10 +2,11 @@ ENTRY(_resetVector)
 
 MEMORY
 {
-    iram_seg (RWX) : ORIGIN = 0x40080000, LENGTH = 0x20000
+    /* the last 47 KB of IRAM and 13 KB of dram2 belong to the radio module (radio/radio.ld) */
+    iram_seg (RWX) : ORIGIN = 0x40080000, LENGTH = 0x14400
     dram_seg (RW)  : ORIGIN = 0x3FFB0000, LENGTH = 0x30000
     /* the ROM uses the start of this bank, and more of it only while booting */
-    dram2_seg (RW) : ORIGIN = 0x3FFE4400, LENGTH = 0x1BC00
+    dram2_seg (RW) : ORIGIN = 0x3FFE4400, LENGTH = 0x16800
 }
 
 SECTIONS
