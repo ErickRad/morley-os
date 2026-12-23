@@ -74,7 +74,7 @@ extern "C" void kernelBootCore0() {
     Shell::init();
 
     Scheduler::createThread("idle-core0", idleTaskCore0, nullptr, 0, 2048, CORE_PRO, true);
-    Scheduler::createThread("shell", &Shell::runLoop, nullptr, 10, 8192, CORE_PRO, true);
+    Scheduler::createThread("shell", &Shell::runLoop, nullptr, 10, 16384, CORE_PRO, true);
 
     UartDriver::putStringLine("Waking Core1...");
     SmpControl::wakeAppCpu();

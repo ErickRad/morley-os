@@ -152,6 +152,16 @@ public:
     static u32 usedNodes();
 
     /**
+     * @brief Proximo no de uma arvore, em pre-ordem e sem recursao.
+     * @param node no atual
+     * @param root raiz do percurso
+     * @param depth profundidade, atualizada a cada passo
+     * @return proximo no, ou nullptr no fim
+     * @author Érick Radmann
+     */
+    static VfsNode* nextInTree(VfsNode* node, VfsNode* root, u32* depth);
+
+    /**
      * @brief Grava em um arquivo.
      *
      * leitura/escrita simples, todo o conteudo de uma vez (arquivos

@@ -77,6 +77,29 @@ public:
      */
     static char getCharBlocking();
 
+    /**
+     * @brief Passa os bytes recebidos da FIFO para o buffer.
+     * 
+     * Chamado pelo tick do core 0: a FIFO de 128 bytes leva 11 ms para encher.
+     * @author Érick Radmann
+     */
+    static void pollReceive();
+
+    /**
+     * @brief Envia um byte mesmo com a saida silenciada.
+     * @param byte valor a enviar
+     * @author Érick Radmann
+     */
+    static void putRaw(u8 byte);
+
+    /**
+     * @brief Silencia a saida de texto, para que outras threads nao interfiram no SSH.
+     * @param mute true para silenciar
+     * @author Érick Radmann
+     */
+    static void setMuted(bool mute);
+
 private:
+    static volatile bool muted;
     static u32 uartBase;
 };

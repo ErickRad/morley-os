@@ -24,6 +24,7 @@ ThreadContext isrScratchCore1;
  * @author Érick Radmann
  */
 extern "C" void kernelPanic(u32 cause, u32 pc, u32 vaddr) {
+    UartDriver::setMuted(false);
     UartDriver::putString("\r\n!!! PANIC cause=");
     UartDriver::putU32(cause);
     UartDriver::putString(" pc=");
@@ -60,6 +61,7 @@ extern "C" void interruptDispatchLevel1(ThreadContext* interruptedCtx) {
        GPIO, etc), verifique aqui o registrador INT_ST correspondente
        para identificar a origem antes de despachar. */
     TimerDriver::acknowledgeAndRearm(coreId);
+    if (coreId == CORE_PRO) UartDriver::pollReceive();
 
     Scheduler::onTimerTickFromIsr(interruptedCtx, coreId);
 }

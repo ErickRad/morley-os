@@ -8,6 +8,13 @@
 #include "hwRegs.h"
 
 u32 UartDriver::uartBase = DR_REG_UART_BASE;
+volatile bool UartDriver::muted = false;
+
+/* um produtor (tick do core 0) e um consumidor (thread do shell, no mesmo core) */
+#define RX_BUFFER_SIZE 4096u
+static volatile u8 rxBuffer[RX_BUFFER_SIZE];
+static volatile u32 rxWritten = 0;
+static volatile u32 rxRead = 0;
 
 #define UART_FIFO_CAPACITY 128u
 
@@ -51,12 +58,27 @@ void UartDriver::init(u32 baudRate) {
     writeReg32(UART_INT_CLR_REG(uartBase), 0xFFFFFFFF);
 }
 
-void UartDriver::putChar(char c) {
+void UartDriver::putRaw(u8 byte) {
     // Aguarda FIFO ter espaço (conta deve estar abaixo da capacidade)
     while (txFifoCount(uartBase) > 125) {
     }
 
-    writeReg32(UART_FIFO_REG(uartBase), (u32)(u8)c);
+    writeReg32(UART_FIFO_REG(uartBase), byte);
+}
+
+void UartDriver::putChar(char c) {
+    if (!muted) putRaw((u8)c);
+}
+
+void UartDriver::setMuted(bool mute) {
+    muted = mute;
+}
+
+void UartDriver::pollReceive() {
+    while (rxFifoCount(uartBase) > 0 && rxWritten - rxRead < RX_BUFFER_SIZE) {
+        rxBuffer[rxWritten % RX_BUFFER_SIZE] = (u8)readReg32(UART_FIFO_REG(uartBase));
+        rxWritten = rxWritten + 1;
+    }
 }
 
 void UartDriver::putString(const char* str) {
@@ -121,12 +143,12 @@ void UartDriver::putU32Hex(u32 value) {
 }
 
 bool UartDriver::tryGetChar(char* outChar) {
-    if (rxFifoCount(uartBase) == 0) {
+    if (rxRead == rxWritten) {
         return false;
     }
 
-    u32 data = readReg32(UART_FIFO_REG(uartBase));
-    *outChar = (char)(data & 0xFF);
+    *outChar = (char)rxBuffer[rxRead % RX_BUFFER_SIZE];
+    rxRead = rxRead + 1;
 
     return true;
 }

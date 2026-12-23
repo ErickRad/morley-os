@@ -16,13 +16,14 @@ BUILD_DIR := build/obj
 OUT_DIR   := build/out
 TARGET    := $(OUT_DIR)/kernel
 
-INCLUDES := -Iinclude
+INCLUDES := -Iinclude -Ithird_party/monocypher
 
 COMMON_FLAGS := -mabi=call0 -mlongcalls -mtext-section-literals \
                 -ffreestanding -fno-builtin \
                 -Wall -Wextra -Os -g -MMD $(INCLUDES)
 
-CFLAGS := $(COMMON_FLAGS) -std=c11
+# secoes por funcao: o linker descarta as partes nao usadas do Monocypher
+CFLAGS := $(COMMON_FLAGS) -std=c11 -ffunction-sections -fdata-sections
 
 CXXFLAGS := $(COMMON_FLAGS) \
             -std=c++17 \
@@ -48,13 +49,23 @@ SRCS_C_CXX := \
     drivers/uartDriver.cpp \
     drivers/timerDriver.cpp \
     drivers/gpioDriver.cpp \
+    drivers/flashDriver.cpp \
+    fs/persist.cpp \
+    crypto/sha256.cpp \
+    crypto/random.cpp \
+    net/sshServer.cpp \
     fs/vfs.cpp \
     shell/shell.cpp
+
+SRCS_C := \
+    third_party/monocypher/monocypher.c \
+    third_party/monocypher/monocypher-ed25519.c
 
 SRCS_ASM := \
     boot/bootAsm.S
 
 OBJS := $(patsubst %.cpp,$(BUILD_DIR)/%.o,$(SRCS_C_CXX))
+OBJS += $(patsubst %.c,$(BUILD_DIR)/%.o,$(SRCS_C))
 OBJS += $(patsubst %.S,$(BUILD_DIR)/%.o,$(SRCS_ASM))
 
 -include $(OBJS:.o=.d)
@@ -98,6 +109,10 @@ checktoolchain:
 $(BUILD_DIR)/%.o: %.cpp
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/%.o: %.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/%.o: %.S
 	@mkdir -p $(dir $@)

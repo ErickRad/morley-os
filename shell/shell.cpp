@@ -11,8 +11,10 @@
 #include "kernelHeap.h"
 #include "gpioDriver.h"
 #include "hwRegs.h"
+#include "persist.h"
+#include "sshServer.h"
 
-#define MORLEY_VERSION "0.2"
+#define MORLEY_VERSION "0.3"
 #define BOARD_LED_PIN 2u
 #define CTRL_C 0x03
 
@@ -95,10 +97,43 @@ static bool parseU32(const char* s, u32* out) {
 /* ------------------------------------------------------------------ saida */
 
 /**
+ * @brief Terminal em uso: o console da UART ou uma sessao SSH.
+ * @author Érick Radmann
+ */
+struct Terminal {
+    bool (*get)(char* c);
+    void (*put)(char c);
+    void (*flush)();
+    bool (*isOpen)();
+    bool crlf; /* '\n' vira "\r\n" */
+};
+
+/**
+ * @brief A UART envia na hora: nada a fazer.
+ * @author Érick Radmann
+ */
+static void uartFlush() {}
+
+/**
+ * @brief O console da UART nunca fecha.
+ * @return sempre true
+ * @author Érick Radmann
+ */
+static bool uartIsOpen() {
+    return true;
+}
+
+static const Terminal uartTerminal = { UartDriver::tryGetChar, UartDriver::putChar, uartFlush, uartIsOpen, true };
+static Terminal terminal = uartTerminal;
+static bool commandFailed = false;
+static bool exitRequested = false;
+static bool sshRequested = false;
+
+/**
  * @brief Buffer que cresce conforme a saida.
  *
  * Saida dos comandos: UART, ou um buffer quando ha '>' ou '|'.
- * Usada so pela thread do shell. Erros vao sempre para a UART (fail).
+ * Usada so pela thread do shell. Erros vao sempre para o terminal (fail).
  * @author Érick Radmann
  */
 struct Capture {
@@ -116,8 +151,8 @@ static Capture* capture = nullptr;
  */
 static void outChar(char c) {
     if (capture == nullptr) {
-        if (c == '\n') UartDriver::putChar('\r');
-        UartDriver::putChar(c);
+        if (c == '\n' && terminal.crlf) terminal.put('\r');
+        terminal.put(c);
         return;
     }
     if (capture->outOfMemory) return;
@@ -205,15 +240,19 @@ static void outField(const char* label, u32 value, const char* unit) {
 }
 
 /**
- * @brief Mostra um erro na UART.
+ * @brief Mostra um erro no terminal, mesmo com a saida redirecionada.
  * @param cmd nome do comando, usado na mensagem de erro
  * @param message descricao do erro
  * @author Érick Radmann
  */
 static void fail(const char* cmd, const char* message) {
-    UartDriver::putString(cmd);
-    UartDriver::putString(": ");
-    UartDriver::putStringLine(message);
+    Capture* previous = capture;
+    capture = nullptr;
+    out(cmd);
+    out(": ");
+    outLine(message);
+    capture = previous;
+    commandFailed = true;
 }
 
 /* --------------------------------------------------------------- arquivos */
@@ -393,29 +432,6 @@ static void outPath(VfsNode* node) {
     char path[MAX_PATH_LEN];
     Vfs::buildFullPath(node, path, MAX_PATH_LEN);
     out(path);
-}
-
-/**
- * @brief Proximo no de uma arvore.
- *
- * percurso em pre-ordem sem recursao (a stack do shell e pequena)
- * @param node no do sistema de arquivos
- * @param root raiz do percurso
- * @param depth profundidade, atualizada a cada passo
- * @return proximo no, ou nullptr no fim
- * @author Érick Radmann
- */
-static VfsNode* nextInTree(VfsNode* node, VfsNode* root, u32* depth) {
-    if (node->firstChild != nullptr) {
-        (*depth)++;
-        return node->firstChild;
-    }
-    while (node != root) {
-        if (node->nextSibling != nullptr) return node->nextSibling;
-        node = node->parent;
-        (*depth)--;
-    }
-    return nullptr;
 }
 
 /* ---------------------------------------------- arquivos virtuais (/proc) */
@@ -611,7 +627,7 @@ static void cmdTree(u32 argc, char* argv[]) {
     VfsNode* root = argc > 1 ? Vfs::resolvePath(cwd, argv[1]) : cwd;
     if (root == nullptr) return fail("tree", "caminho nao encontrado");
     u32 depth = 0;
-    for (VfsNode* n = root; n != nullptr; n = nextInTree(n, root, &depth)) {
+    for (VfsNode* n = root; n != nullptr; n = Vfs::nextInTree(n, root, &depth)) {
         for (u32 i = 0; i < depth; i++) out("  ");
         out(n->name);
         outLine(n->type == VfsNodeType::Directory && n->parent != nullptr ? "/" : "");
@@ -628,7 +644,7 @@ static void cmdFind(u32 argc, char* argv[]) {
     VfsNode* root = Vfs::resolvePath(cwd, argv[1]);
     if (root == nullptr) return fail("find", "caminho nao encontrado");
     u32 depth = 0;
-    for (VfsNode* n = root; n != nullptr; n = nextInTree(n, root, &depth)) {
+    for (VfsNode* n = root; n != nullptr; n = Vfs::nextInTree(n, root, &depth)) {
         if (argc > 2 && !contains((const u8*)n->name, strLength(n->name), argv[2])) continue;
         outPath(n);
         outChar('\n');
@@ -971,7 +987,7 @@ static void cmdEcho(u32 argc, char* argv[]) {
 static void cmdDf(u32, char*[]) {
     outField("Arquivos e diretorios: ", Vfs::usedNodes(), " de 256");
     readMeminfo(0);
-    outLine("Tudo fica na RAM: some no reset.");
+    outLine("Use 'sync' para gravar na flash; sem isso, some no reset.");
 }
 
 /**
@@ -1068,7 +1084,7 @@ static void cmdSleep(u32, char* argv[]) {
     u32 start = Scheduler::currentTick();
     while (Scheduler::currentTick() - start < seconds * KERNEL_TICK_HZ) {
         char c;
-        if (UartDriver::tryGetChar(&c) && c == CTRL_C) return outLine("^C");
+        if ((terminal.get(&c) && c == CTRL_C) || !terminal.isOpen()) return outLine("^C");
         Scheduler::sleepTicks(5);
     }
 }
@@ -1274,11 +1290,53 @@ static void cmdPoke(u32, char* argv[]) {
 }
 
 /**
+ * @brief Grava os arquivos na flash.
+ * @param cmd nome do comando, usado na mensagem de erro
+ * @return false se falhou (o erro ja foi mostrado)
+ * @author Érick Radmann
+ */
+static bool saveFiles(const char* cmd) {
+    Persist::Result result = Persist::save();
+    if (result == Persist::Result::NoFlash) fail(cmd, "a flash nao respondeu");
+    if (result == Persist::Result::TooBig) fail(cmd, "arquivos demais para a area da flash (128 KB)");
+    if (result == Persist::Result::WriteError) fail(cmd, "erro ao gravar; a copia anterior continua valida");
+    return result == Persist::Result::Ok;
+}
+
+/**
+ * @brief Comando sync.
+ * @author Érick Radmann
+ */
+static void cmdSync(u32, char*[]) {
+    saveFiles("sync");
+}
+
+/**
+ * @brief Comando exit: encerra a sessao SSH.
+ * @author Érick Radmann
+ */
+static void cmdExit(u32, char*[]) {
+    if (terminal.get == SshServer::tryGetChar) exitRequested = true;
+    else fail("exit", "o console nao pode ser encerrado");
+}
+
+/**
+ * @brief Comando sshd: atende uma conexao SSH pela UART.
+ * @author Érick Radmann
+ */
+static void cmdSshd(u32, char*[]) {
+    if (terminal.get == SshServer::tryGetChar) fail("sshd", "ja esta em uma sessao SSH");
+    else sshRequested = true; /* atendido por runLoop, fora do comando atual */
+}
+
+/**
  * @brief Comando reboot.
  * @author Érick Radmann
  */
 static void cmdReboot(u32, char*[]) {
-    UartDriver::putStringLine("Reiniciando...");
+    if (!saveFiles("reboot")) return;
+    outLine("Reiniciando...");
+    terminal.flush();
     Scheduler::sleepTicks(20); /* deixa a UART terminar de enviar */
     setRegBits(RTC_CNTL_OPTIONS0_REG, RTC_CNTL_SW_SYS_RST_BIT);
     for (;;) {
@@ -1336,7 +1394,10 @@ const Command commands[] = {
     { "whoami",   cmdWhoami,   0, "whoami",                       "usuario atual" },
     { "history",  cmdHistory,  0, "history",                      "ultimos comandos" },
     { "clear",    cmdClear,    0, "clear",                        "limpa a tela" },
-    { "reboot",   cmdReboot,   0, "reboot",                       "reinicia a placa" },
+    { "sync",     cmdSync,     0, "sync",                         "grava os arquivos na flash" },
+    { "sshd",     cmdSshd,     0, "sshd",                         "atende uma conexao SSH (use tools/morley-ssh.py)" },
+    { "exit",     cmdExit,     0, "exit",                         "encerra a sessao SSH" },
+    { "reboot",   cmdReboot,   0, "reboot",                       "grava os arquivos e reinicia a placa" },
     { "panic",    cmdPanic,    0, "panic",                        "trava o kernel de proposito (teste)" },
 };
 const u32 commandCount = sizeof(commands) / sizeof(commands[0]);
@@ -1519,7 +1580,55 @@ static u32 replaceLine(u32 oldLength, const char* text) {
     return length;
 }
 
-void Shell::runLoop(void*) {
+static void interact();
+
+/**
+ * @brief Executa uma sessao SSH ja autenticada.
+ * @param command comando a executar, ou nullptr para o modo interativo
+ * @param hasTerminal true se o cliente pediu um terminal
+ * @return 0, ou 1 se o comando falhou
+ * @author Érick Radmann
+ */
+static u32 sshSession(const char* command, bool hasTerminal) {
+    VfsNode* consoleDirectory = cwd;
+    terminal = { SshServer::tryGetChar, SshServer::putChar, SshServer::flush, SshServer::isOpen, hasTerminal };
+    cwd = homeDir;
+    commandFailed = false;
+    exitRequested = false;
+    if (command != nullptr) {
+        processLine(command);
+    } else {
+        interact();
+        commandFailed = false;
+    }
+    terminal.flush();
+    terminal = uartTerminal;
+    exitRequested = false;
+    /* a sessao pode ter removido o diretorio em que o console estava */
+    bool exists = false;
+    u32 depth = 0;
+    for (VfsNode* n = Vfs::getRoot(); n != nullptr; n = Vfs::nextInTree(n, Vfs::getRoot(), &depth)) {
+        if (n == consoleDirectory && n->type == VfsNodeType::Directory) exists = true;
+    }
+    cwd = exists ? consoleDirectory : homeDir;
+    return commandFailed ? 1 : 0;
+}
+
+/**
+ * @brief Entrega a UART ao servidor SSH ate a conexao terminar.
+ * @author Érick Radmann
+ */
+static void serveSsh() {
+    sshRequested = false;
+    const char* problem = SshServer::serve(sshSession);
+    if (problem != nullptr) fail("sshd", problem);
+}
+
+/**
+ * @brief Le e executa linhas ate a sessao terminar (o console nunca termina).
+ * @author Érick Radmann
+ */
+static void interact() {
     outChar('\n');
     char* motd[] = { (char*)"cat", (char*)"/etc/motd" };
     cmdCat(2, motd);
@@ -1530,9 +1639,9 @@ void Shell::runLoop(void*) {
     u32 escapeState = 0; /* setas chegam como ESC [ A */
     char previous = '\0';
 
-    for (;;) {
+    while (terminal.isOpen() && !exitRequested) {
         char c;
-        if (!UartDriver::tryGetChar(&c)) {
+        if (!terminal.get(&c)) {
             Scheduler::yield();
             continue;
         }
@@ -1565,7 +1674,8 @@ void Shell::runLoop(void*) {
             }
             length = 0;
             historyPosition = historyCount;
-            printPrompt();
+            if (sshRequested) serveSsh();
+            if (!exitRequested) printPrompt();
         } else if (c == CTRL_C) {
             outLine("^C");
             length = 0;
@@ -1582,6 +1692,10 @@ void Shell::runLoop(void*) {
             outChar('\a'); /* linha cheia ou tecla sem funcao */
         }
     }
+}
+
+void Shell::runLoop(void*) {
+    interact();
 }
 
 void Shell::init() {
@@ -1618,4 +1732,6 @@ void Shell::init() {
     static const char motd[] = "hello from morley!\nDigite 'help' para ver os comandos.\n";
     writePath("init", "/etc/hostname", (const u8*)hostname, sizeof(hostname) - 1, false);
     writePath("init", "/etc/motd", (const u8*)motd, sizeof(motd) - 1, false);
+    Vfs::createDirectory(Vfs::resolvePath(root, "/etc"), "ssh")->builtin = true;
+    if (Persist::load()) UartDriver::putStringLine("Arquivos restaurados da flash");
 }

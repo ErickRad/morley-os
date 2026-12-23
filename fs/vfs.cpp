@@ -229,6 +229,19 @@ bool Vfs::moveNode(VfsNode* node, VfsNode* newParent, const char* newName) {
     return true;
 }
 
+VfsNode* Vfs::nextInTree(VfsNode* node, VfsNode* root, u32* depth) {
+    if (node->firstChild != nullptr) {
+        (*depth)++;
+        return node->firstChild;
+    }
+    while (node != root) {
+        if (node->nextSibling != nullptr) return node->nextSibling;
+        node = node->parent;
+        (*depth)--;
+    }
+    return nullptr;
+}
+
 u32 Vfs::usedNodes() {
     return nodePoolUsed - freeNodeCount;
 }

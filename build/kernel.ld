@@ -135,7 +135,7 @@ SECTIONS
 
         _heapStart = .;
 
-        . += 0x10000;
+        . += 0x18000;
 
         _heapEnd = .;
 

@@ -23,13 +23,15 @@ sucesso usando o toolchain oficial `xtensa-esp32-elf-gcc 12.2.0`.
   `kernel/kernelHeap.cpp`.
 - VFS em memoria com diretorios, arquivos, paths relativos/absolutos -
   `fs/vfs.cpp`.
-- **Shell interativo via UART0** (115200 baud) com cerca de 40 comandos
+- **Shell interativo via UART0** (115200 baud) com mais de 40 comandos
   (`help` lista todos): arquivos, tarefas (`ps`, `kill`, `renice`), pinos
   (`gpio`, `blink`), registradores (`peek`, `poke`), pipes (`|`),
   redirecionamento (`>`, `>>`), aspas, historico (setas) e Ctrl+C.
 - **Diretorios no estilo Unix**: `/bin /dev /etc /home /proc /tmp /var`.
   `/dev/gpioN` e `/dev/led` controlam pinos (`echo 1 > /dev/led`) e
-  `/proc` mostra o estado do kernel. Tudo fica na RAM e some no reset.
+  `/proc` mostra o estado do kernel. Os arquivos ficam na RAM; `sync` (ou
+  `reboot`) grava uma copia na flash, restaurada no boot. `/tmp` nao e salvo.
+- **Servidor SSH** no proprio chip, pela porta serial (veja abaixo).
 - Driver de timer (Timer Group 0) para gerar o tick do scheduler.
 
 ## Como compilar
@@ -82,20 +84,43 @@ estagio. A imagem cabe inteira na RAM, entao a propria ROM a carrega e
 executa: nao ha bootloader separado nem tabela de particoes. **Isso
 substitui o bootloader de qualquer projeto que ja esteja na placa.**
 
+## SSH
+
+O servidor SSH roda na ESP32 e usa a porta USB como transporte. O programa
+`tools/morley-ssh.py` (precisa de `pyserial`) liga o `ssh` do PC a ela. Feche
+o `make monitor` antes: a porta so aceita um programa por vez.
+
+```bash
+tools/morley-ssh.py --setup ~/.ssh/id_ed25519.pub              # uma unica vez
+ssh -o ProxyCommand="tools/morley-ssh.py" root@morley          # shell
+ssh -o ProxyCommand="tools/morley-ssh.py" root@morley ps       # um comando
+tools/morley-ssh.py --listen 0.0.0.0:2222                      # aceita a rede
+```
+
+- Algoritmos: curve25519-sha256, ssh-ed25519 e chacha20-poly1305, com strict
+  kex. Login so por chave publica, usuario `root`, uma sessao por vez.
+- As primitivas sao do [Monocypher](https://monocypher.org) 4.0.2
+  (`third_party/`). O protocolo foi escrito para este projeto e **nao passou
+  por auditoria externa**: nao exponha a internet.
+- `--setup` envia uma semente aleatoria, porque sem o PLL o gerador do chip
+  nao tem entropia garantida. Ela e trocada na flash antes de cada conexao.
+- A chave do servidor e a semente ficam **sem cifra** na flash, e o console
+  serial e root sem senha: quem tem acesso fisico controla a placa.
+- Use sempre `morley-ssh.py`, nao um repassador generico como `socat`: ele
+  corta o cliente antes de a serial voltar a ser um console.
+
 ## Estado em hardware real
 
 Testado num DevKit V1 (ESP32-D0WD-V3 rev 3.1), carregado na RAM: boot,
 shell via UART, tick de 1000 Hz nos dois cores (TG0 no core 0, TG1 no
-core 1), threads preemptivas nos dois cores, GPIO e boot pela flash.
+core 1), threads preemptivas nos dois cores, GPIO, boot pela
+flash, arquivos na flash e SSH.
 
 ## Limitacoes conhecidas / proximos passos
 
-- **WiFi e Bluetooth nao estao incluidos.** Os stacks de radio da
-  ESP32 sao blobs binarios fechados da Espressif que dependem
-  internamente de APIs do FreeRTOS - nao existe stack de radio
-  "bare-metal puro" para linkar aqui sem reimplementar uma camada de
-  compatibilidade equivalente ao FreeRTOS. Ver discussao no inicio da
-  conversa que gerou este projeto.
+- **WiFi e Bluetooth nao estao incluidos.** As bibliotecas da Espressif sao
+  binarios fechados que dependem de um RTOS e usam a ABI "windowed"; este
+  kernel usa CALL0.
 - Baud rate da UART usa apenas divisor inteiro (sem parte fracionaria)
   - erro desprezivel (<0.3%) para baud rates comuns, documentado em
     `drivers/uartDriver.cpp`.
