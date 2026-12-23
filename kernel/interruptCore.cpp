@@ -88,6 +88,19 @@ extern "C" void kernelPanic(u32 cause, u32 pc, u32 vaddr) {
     StatusLed::panic();
 }
 
+u32 __stack_chk_guard;
+
+/**
+ * @brief Called by a function that finds that value changed: some buffer of it was overrun.
+ * @author Érick Radmann
+ */
+extern "C" void __stack_chk_fail() {
+    disableIrqReturnState();
+    UartDriver::setMuted(false);
+    UartDriver::putString("\r\nbuffer overrun");
+    kernelPanic(0, (u32)__builtin_return_address(0), 0);
+}
+
 /* Called by the assembly trampoline (_level1InterruptVector) with the full
  * context of the interrupted code already saved in interruptedCtx (which
  * points to isrScratchCoreN). Here we decide what to do and, if needed,

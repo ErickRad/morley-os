@@ -21,6 +21,7 @@
 #include "flashDriver.h"
 #include "kernelLog.h"
 #include "persist.h"
+#include "random.h"
 
 using Log = KernelLog::Line;
 
@@ -105,6 +106,9 @@ extern "C" void kernelBootCore0() {
     Log("flash") << FlashDriver::sizeBytes() / 1048576u << " MB SPI flash, dual output at 40 MHz";
     Log("flash") << Programs::sizeBytes() / 1024 << " KB of programs, run from flash";
     Vfs::init();
+    u32 noise[8];
+    Random::noise((u8*)noise);
+    __stack_chk_guard = noise[0]; /* no function that checks it is running yet */
     Shell::init();
     Log("vfs") << "root mounted, " << Vfs::usedNodes() << " nodes";
     if (!hasFlash) KernelLog::Line("flash", KernelLog::Level::Error) << "unknown chip, files will not persist";

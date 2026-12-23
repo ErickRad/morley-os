@@ -65,3 +65,6 @@ public:
  * @author Érick Radmann
  */
 extern "C" void kernelPanic(u32 cause, u32 pc, u32 vaddr);
+
+/** Value that functions built with -fstack-protector keep above their buffers; chosen at boot by kernelMain. */
+extern "C" u32 __stack_chk_guard;

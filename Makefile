@@ -131,6 +131,9 @@ checktoolchain:
 			;; \
 	esac
 
+# code that reads data from outside: an overrun of a buffer in the stack stops the kernel instead of taking it over
+$(BUILD_DIR)/net/%.o $(BUILD_DIR)/shell/%.o: CXXFLAGS += -fstack-protector-strong
+
 # the inference loops and the encryption of every packet are worth the extra code size
 $(BUILD_DIR)/ai/%.o $(BUILD_DIR)/crypto/aes.o: CXXFLAGS += -O2
 
