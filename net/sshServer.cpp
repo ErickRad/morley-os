@@ -31,6 +31,7 @@
 #define MAC_SIZE 16u
 #define LOGIN_TIMEOUT_MS 120000u
 #define KEX_TIMEOUT_MS 15000u
+#define OUTPUT_WAIT_MS 5u /* a command that writes many short lines fills the packets */
 #define KEEPALIVE_MS 15000u
 #define DEAD_PEER_MS 45000u
 #define MAX_AUTH_ATTEMPTS 10u
@@ -170,6 +171,7 @@ __attribute__((section(".dram4"))) static u8 input[WINDOW_SIZE];
 static u32 inputRead, inputWritten;
 static u32 consumed;                 /* bytes read and not yet returned to the client's window */
 static u8 output[MAX_DATA];
+static u32 outputSince; /* when the first byte waiting was written */
 static u32 outputLength;
 
 /**
@@ -909,13 +911,14 @@ void SshServer::flush() {
 }
 
 void SshServer::putChar(char c) {
+    if (outputLength == 0) outputSince = Scheduler::currentTick();
     output[outputLength++] = (u8)c;
     if (outputLength == sizeof(output)) flush();
 }
 
 bool SshServer::tryGetChar(char* c) {
     if (inputRead == inputWritten) {
-        flush();
+        if (outputLength > 0 && Scheduler::currentTick() - outputSince >= OUTPUT_WAIT_MS) flush();
         pump();
         if (inputRead == inputWritten) {
             *c = 0x04; /* EOF acts as Ctrl+D: a running command can still write its output */
