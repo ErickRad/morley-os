@@ -6,6 +6,7 @@
 
 #include "gpioDriver.h"
 #include "hwRegs.h"
+#include "statusLed.h"
 
 /* IO_MUX register offset of each GPIO (io_mux_reg.h from ESP-IDF); 0 = do not use */
 static const u8 ioMuxOffset[40] = {
@@ -36,6 +37,7 @@ bool GpioDriver::isPullCapable(u32 pin) {
 }
 
 void GpioDriver::setInput(u32 pin, Pull pull) {
+    if (pin == StatusLed::PIN) StatusLed::release();
     writeReg32(pin < 32 ? GPIO_ENABLE_W1TC_REG : GPIO_ENABLE1_W1TC_REG, 1u << (pin & 31));
     u32 mux = IO_MUX_FUNC_GPIO | IO_MUX_DRIVE_20MA | IO_MUX_INPUT_EN;
     if (pull == Pull::Up) mux |= IO_MUX_PULL_UP;
@@ -44,6 +46,7 @@ void GpioDriver::setInput(u32 pin, Pull pull) {
 }
 
 void GpioDriver::write(u32 pin, bool high) {
+    if (pin == StatusLed::PIN) StatusLed::release();
     u32 bit = 1u << (pin & 31);
     /* level before enable, so switching to output makes no pulse */
     if (pin < 32) {

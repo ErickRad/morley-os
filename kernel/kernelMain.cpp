@@ -11,6 +11,7 @@
 #include "vfs.h"
 #include "shell.h"
 #include "smpControl.h"
+#include "statusLed.h"
 #include "timerDriver.h"
 #include "hwRegs.h"
 #include "clockDriver.h"
@@ -69,6 +70,7 @@ static void disableFlashbootWatchdog() {
  */
 extern "C" void kernelBootCore0() {
     disableFlashbootWatchdog();
+    StatusLed::start();
     UartDriver::waitTransmitDone();
     ClockDriver::init();
     UartDriver::init(115200);

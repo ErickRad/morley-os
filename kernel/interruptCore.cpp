@@ -6,6 +6,7 @@
 
 #include "threadContext.h"
 #include "scheduler.h"
+#include "statusLed.h"
 #include "timerDriver.h"
 #include "uartDriver.h"
 
@@ -17,7 +18,7 @@ ThreadContext isrScratchCore0;
 ThreadContext isrScratchCore1;
 
 /**
- * @brief Shows the cause of an exception and stops the core.
+ * @brief Shows the cause of an exception and stops the core, with the LED flashing.
  * @param cause EXCCAUSE
  * @param pc instruction address
  * @param vaddr accessed address
@@ -32,8 +33,7 @@ extern "C" void kernelPanic(u32 cause, u32 pc, u32 vaddr) {
     UartDriver::putString(" vaddr=");
     UartDriver::putU32Hex(vaddr);
     UartDriver::putStringLine("");
-    for (;;) {
-    }
+    StatusLed::panic();
 }
 
 /**
@@ -61,7 +61,10 @@ extern "C" void interruptDispatchLevel1(ThreadContext* interruptedCtx) {
        the matching INT_ST register here to identify the origin
        before dispatching. */
     TimerDriver::acknowledgeAndRearm(coreId);
-    if (coreId == CORE_PRO) UartDriver::pollReceive();
+    if (coreId == CORE_PRO) {
+        UartDriver::pollReceive();
+        StatusLed::tick(Scheduler::currentTick());
+    }
 
     Scheduler::onTimerTickFromIsr(interruptedCtx, coreId);
 }

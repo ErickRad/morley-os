@@ -52,6 +52,7 @@ SRCS_C_CXX := \
     drivers/flashDriver.cpp \
     drivers/clockDriver.cpp \
     kernel/kernelLog.cpp \
+    kernel/statusLed.cpp \
     fs/persist.cpp \
     crypto/sha256.cpp \
     crypto/random.cpp \
@@ -150,8 +151,10 @@ $(TARGET)_esp.bin: $(TARGET).elf
 		-o $@ \
 		$<
 
-# network code on the PC, against a software access point
+# on the PC: LED patterns, and network code against a software access point
 test:
+	@mkdir -p $(OUT_DIR)
+	g++ -std=c++17 -w -fpermissive -Iinclude test/ledTest.cpp -o $(OUT_DIR)/ledTest && $(OUT_DIR)/ledTest
 	test/net/netTests.py
 
 flash-erase:

@@ -21,7 +21,8 @@ chip's ROM loads it straight into RAM and it runs from there.
   (`drivers/clockDriver.cpp`), and the FPU available to every thread.
 - **Local AI**: the `ai` command continues a text with a language model that
   runs on the chip itself (see below).
-- **Boot log** with the time and subsystem of each line; `dmesg` shows it again.
+- **Quiet console**: only the boot log is shown. Later messages (Wi-Fi, network, SSH,
+  threads) are stored: `dmesg` shows them all, `dmesg | grep wifi` only one subsystem.
 - Own heap allocator (free list, first fit, merging of free blocks) in
   `kernel/kernelHeap.cpp`.
 - In-memory file system with directories, files and relative or absolute paths
@@ -34,6 +35,9 @@ chip's ROM loads it straight into RAM and it runs from there.
   `/dev/gpioN` and `/dev/led` control pins (`echo 1 > /dev/led`) and `/proc`
   shows the state of the kernel. Files live in RAM; `sync` (or `reboot`) saves a
   copy to flash, which is restored at boot. `/tmp` is not saved.
+- **Status LED** (D2, GPIO 2): the number of blinks tells what Morley is doing
+  (1 idle, 2 Wi-Fi connected, 3 SSH session), and commands, errors and a stopped
+  kernel have their own patterns. `led` lists them; `led off` frees the pin.
 - **Wi-Fi client**: scans, joins open and WPA2 networks, gets an address by DHCP
   and answers pings, with Morley's own WPA2, IP and TCP code (see below).
 - **SSH server** on the chip itself, over Wi-Fi or the serial port (see below).
@@ -171,8 +175,8 @@ tools/morley-ssh.py --listen 0.0.0.0:2222                      # accept the netw
   has no guaranteed entropy. The seed is replaced in flash before the first
   connection of each boot.
 - **The serial console waits while a Wi-Fi session is open**, because they share the
-  same shell. Ctrl+C on the console ends the session. Anyone on the same network can
-  also keep it waiting by connecting without logging in.
+  same shell. Any key shows a notice, and Ctrl+C ends the session. Anyone on the
+  same network can also keep it waiting by connecting without logging in.
 - The server key and the seed are stored **unencrypted** in flash, and the serial
   console is root without a password: anyone with physical access controls the
   board.

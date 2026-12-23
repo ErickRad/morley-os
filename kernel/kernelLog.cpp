@@ -7,6 +7,7 @@
 #include "kernelLog.h"
 #include "clockDriver.h"
 #include "spinlock.h"
+#include "statusLed.h"
 #include "uartDriver.h"
 
 #define LOG_SIZE 4096u
@@ -14,6 +15,7 @@
 static char logBuffer[LOG_SIZE];
 static u32 logWritten = 0; /* total ever written; the buffer is circular */
 static Spinlock logLock;
+static bool booting = true; /* lines are also printed */
 
 KernelLog::Line::Line(const char* subsystem, Level level) : length(0) {
     u32 now = ClockDriver::micros();
@@ -24,6 +26,7 @@ KernelLog::Line::Line(const char* subsystem, Level level) : length(0) {
     *this << "] " << subsystem << ": ";
     if (level == Level::Warning) *this << "warning: ";
     if (level == Level::Error) *this << "error: ";
+    if (level != Level::Info) StatusLed::error();
 }
 
 KernelLog::Line::~Line() {
@@ -32,6 +35,7 @@ KernelLog::Line::~Line() {
     IrqSafeLockGuard guard(logLock);
     for (u32 i = 0; i < length; i++) {
         logBuffer[logWritten++ % LOG_SIZE] = text[i];
+        if (!booting) continue;
         if (text[i] == '\n') UartDriver::putChar('\r');
         UartDriver::putChar(text[i]);
     }
@@ -57,6 +61,11 @@ void KernelLog::Line::number(u32 value, u32 width, char fill) {
     } while (value != 0);
     while (sizeof(digits) - 1 - at < width) digits[--at] = fill;
     *this << digits + at;
+}
+
+void KernelLog::endBoot() {
+    IrqSafeLockGuard guard(logLock);
+    booting = false;
 }
 
 void KernelLog::replay(void (*put)(char)) {

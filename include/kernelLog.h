@@ -9,7 +9,7 @@
 #include "kernelTypes.h"
 
 /**
- * @brief Kernel log: timestamped lines on the console, kept for the dmesg command.
+ * @brief Kernel log: timestamped lines kept for the dmesg command, also shown on the console during boot.
  * @author Érick Radmann
  */
 class KernelLog {
@@ -35,7 +35,7 @@ public:
          */
         explicit Line(const char* subsystem, Level level = Level::Info);
         /**
-         * @brief Stores and prints the line.
+         * @brief Stores the line, and prints it during boot.
          * @author Érick Radmann
          */
         ~Line();
@@ -69,6 +69,12 @@ public:
         char text[128];
         u32 length;
     };
+
+    /**
+     * @brief Stops printing: from now on, lines are only stored.
+     * @author Érick Radmann
+     */
+    static void endBoot();
 
     /**
      * @brief Copies the stored log to a callback, oldest line first.

@@ -20,8 +20,8 @@
 #include "ip.h"
 #include "sha1.h"
 #include "station.h"
+#include "statusLed.h"
 
-#define BOARD_LED_PIN 2u
 #define CTRL_C 0x03
 #define CTRL_D 0x04
 
@@ -260,6 +260,7 @@ static void fail(const char* cmd, const char* message) {
     outLine(message);
     capture = previous;
     commandFailed = true;
+    StatusLed::error();
 }
 
 /* ------------------------------------------------------------------ files */
@@ -1109,9 +1110,7 @@ static void demoProcessingTask(void* arg) {
     for (u32 i = 0; i < iterations; i++) {
         accumulator = accumulator + i;
     }
-    UartDriver::putString("[thread] computation finished, result=");
-    UartDriver::putU32(accumulator);
-    UartDriver::putString("\r\n");
+    KernelLog::Line("thread") << "computation finished, result=" << accumulator;
 }
 
 /**
@@ -1180,7 +1179,7 @@ static bool parsePin(const char* cmd, const char* text, bool output, u32* pin) {
  * @author Érick Radmann
  */
 static void cmdBlink(u32 argc, char* argv[]) {
-    u32 pin = BOARD_LED_PIN, period = 500;
+    u32 pin = StatusLed::PIN, period = 500;
     if (argc > 1 && !parsePin("blink", argv[1], true, &pin)) return;
     if (argc > 2 && (!parseU32(argv[2], &period) || period == 0 || period > 60000)) {
         return fail("blink", "invalid period (1-60000 ms)");
@@ -1233,6 +1232,28 @@ static void cmdGpio(u32 argc, char* argv[]) {
     if (strEqual(action, "0")) return GpioDriver::write(pin, false);
     if (strEqual(action, "toggle")) return GpioDriver::write(pin, !GpioDriver::read(pin));
     fail("gpio", "invalid action (in, up, down, 0, 1, toggle)");
+}
+
+/**
+ * @brief led command: explains the LED, and turns the status display on or off.
+ * @param argc number of arguments, counting the command name
+ * @param argv command arguments
+ * @author Érick Radmann
+ */
+static void cmdLed(u32 argc, char* argv[]) {
+    if (argc > 1 && strEqual(argv[1], "auto")) return StatusLed::start();
+    if (argc > 1 && strEqual(argv[1], "off")) return GpioDriver::write(StatusLed::PIN, false);
+    if (argc > 1) return fail("led", "usage: led [auto|off]");
+    out("Status LED: ");
+    outLine(StatusLed::isActive() ? "on" : "off (led auto turns it on)");
+    out("1 blink         idle, Wi-Fi off\n"
+        "2 blinks        idle, Wi-Fi connected\n"
+        "3 blinks        SSH session open\n"
+        "fast blinking   joining the Wi-Fi\n"
+        "slow blinking   Wi-Fi lost, will try again\n"
+        "lit             command running\n"
+        "quick flashes   error or warning (see dmesg)\n"
+        "endless flashes kernel stopped\n");
 }
 
 /**
@@ -1633,6 +1654,7 @@ const Command commands[] = {
     { "sleep",    cmdSleep,    1, "sleep <seconds>",             "wait (Ctrl+C cancels)" },
     { "gpio",     cmdGpio,     0, "gpio [pin] [in|up|down|0|1|toggle]", "read or control pins" },
     { "blink",    cmdBlink,    0, "blink [pin] [ms]",            "blink a pin in the background" },
+    { "led",      cmdLed,      0, "led [auto|off]",              "what the board LED is showing" },
     { "ai",       cmdAi,       0, "ai [-n N] [-t %] [-s N] [text]", "continue a text with the local language model" },
     { "wifi",     cmdWifi,     1, "wifi <scan|join NAME|leave|status>", "list, join or leave Wi-Fi networks" },
     { "peek",     cmdPeek,     1, "peek <address> [words]",   "read registers or memory" },
@@ -1788,7 +1810,9 @@ static void processLine(const char* line) {
 
         Capture output = {};
         if (piped || target != nullptr) capture = &output;
+        StatusLed::command(true);
         runCommand(count, argv + start);
+        StatusLed::command(false);
         capture = nullptr;
 
         kernelHeapFree(input.data);
@@ -1848,6 +1872,7 @@ static u32 sshSession(const char* command, bool hasTerminal) {
     cwd = homeDir;
     commandFailed = false;
     exitRequested = false;
+    StatusLed::session(true);
     if (command != nullptr) {
         processLine(command);
     } else {
@@ -1855,6 +1880,7 @@ static u32 sshSession(const char* command, bool hasTerminal) {
         commandFailed = false;
     }
     terminal.flush();
+    StatusLed::session(false);
     terminal = uartTerminal;
     exitRequested = false;
     /* the session may have removed the directory the console was in */
@@ -1878,6 +1904,7 @@ static void serveSsh() {
 }
 
 static bool consoleWanted; /* Ctrl+C typed on the console during a network session */
+static bool consoleTold;   /* another key was typed, and answered with the reason for the wait */
 
 /**
  * @brief Tells whether a network session may go on.
@@ -1886,29 +1913,42 @@ static bool consoleWanted; /* Ctrl+C typed on the console during a network sessi
  */
 static bool networkIsOpen() {
     char c;
-    while (UartDriver::tryGetChar(&c)) consoleWanted = consoleWanted || c == CTRL_C;
+    while (UartDriver::tryGetChar(&c)) {
+        if (c == CTRL_C) consoleWanted = true;
+        else if (!consoleTold) UartDriver::putString("\r\nConsole in use by an SSH session. Ctrl+C ends it.\r\n");
+        consoleTold = true;
+    }
     return !consoleWanted && Ip::isOpen();
 }
 
 /**
- * @brief Serves the SSH client that connected through the Wi-Fi.
+ * @brief Serves the SSH client that connected through the Wi-Fi, without showing it on the console.
  *
  * shortcut: the console waits until the client leaves, because all shell state is
  * shared; give each session its own state to serve both at the same time
+ * @param length characters typed so far on the console line, which are kept
  * @author Érick Radmann
  */
-static void serveNetwork() {
+static void serveNetwork(u32 length) {
     static const SshServer::Transport network = { Ip::read, Ip::write, networkIsOpen };
-    out("\nSSH connection from ");
-    outAddress(Ip::peer());
-    outLine(" (Ctrl+C here ends it)");
-    consoleWanted = false;
+    char typed[SHELL_LINE_MAX]; /* the session uses the same line buffer */
+    for (u32 i = 0; i < length; i++) typed[i] = lineBuffer[i];
+    u32 peer = Ip::peer();
+    KernelLog::Line("ssh") << "connection from " << (peer >> 24) << "." << (peer >> 16 & 0xFF) << "." << (peer >> 8 & 0xFF)
+                           << "." << (peer & 0xFF);
+    VfsNode* directory = cwd;
+    consoleWanted = consoleTold = false;
     overNetwork = true;
     const char* problem = SshServer::serve(sshSession, &network);
     overNetwork = false;
     Ip::close();
-    if (problem != nullptr) fail("ssh", problem);
-    outLine("SSH connection ended");
+    if (problem != nullptr) KernelLog::Line("ssh", KernelLog::Level::Warning) << problem;
+    KernelLog::Line("ssh") << "connection ended";
+    for (u32 i = 0; i < length; i++) lineBuffer[i] = typed[i];
+    if (!consoleTold && cwd == directory) return; /* the console still shows the right prompt */
+    if (consoleTold) outChar('\n');
+    printPrompt();
+    for (u32 i = 0; i < length; i++) outChar(typed[i]);
 }
 
 /**
@@ -1930,10 +1970,8 @@ static void interact() {
         char c;
         if (!terminal.get(&c)) {
             if (terminal.get == UartDriver::tryGetChar && Ip::accept()) {
-                serveNetwork();
-                length = 0; /* the session used the same line buffer */
+                serveNetwork(length);
                 historyPosition = historyCount;
-                printPrompt();
             }
             Scheduler::yield();
             continue;
@@ -1990,6 +2028,7 @@ static void interact() {
 }
 
 void Shell::runLoop(void*) {
+    KernelLog::endBoot();
     joinSaved();
     interact();
 }
@@ -2012,7 +2051,7 @@ void Shell::init() {
     VfsNode* dev = Vfs::resolvePath(root, "/dev");
     Vfs::createDevice(dev, "null", readNull, writeNull, 0);
     Vfs::createDevice(dev, "random", readRandom, nullptr, 0);
-    Vfs::createDevice(dev, "led", readGpio, writeGpio, BOARD_LED_PIN);
+    Vfs::createDevice(dev, "led", readGpio, writeGpio, StatusLed::PIN);
     for (u32 pin = 40; pin > 0; pin--) {
         if (!GpioDriver::isUsable(pin - 1)) continue;
         char name[] = "gpio\0\0";
