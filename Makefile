@@ -79,7 +79,8 @@ SRCS_C_CXX := \
     shell/systemCommands.cpp \
     shell/hardwareCommands.cpp \
     shell/networkCommands.cpp \
-    shell/selfTest.cpp
+    shell/selfTest.cpp \
+    shell/accounts.cpp
 
 SRCS_C := \
     third_party/monocypher/monocypher.c \

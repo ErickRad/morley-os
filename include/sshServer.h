@@ -46,6 +46,20 @@ public:
     static const char* serve(SessionFn session, const Transport* network = nullptr);
 
     /**
+     * @brief User of the current or last session.
+     * @return Vfs::ROOT or Vfs::MORLEY
+     * @author Érick Radmann
+     */
+    static u8 user();
+
+    /**
+     * @brief Tells whether the last client served had an authorized key.
+     * @return true if it logged in
+     * @author Érick Radmann
+     */
+    static bool loggedIn();
+
+    /**
      * @brief Reads one session byte without waiting; sends pending output first.
      * @param out receives the byte, or Ctrl+D (4) on every call after the client's end of input
      * @return false if there was nothing

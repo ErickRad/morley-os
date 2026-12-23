@@ -26,38 +26,6 @@ void cmdId(u32, char*[]) {
 }
 
 /**
- * @brief su command: changes the user; without a name, to root.
- *
- * No password: whoever holds the board or the SSH key is already root. The ordinary user prevents accidents.
- * @param argc number of arguments, counting the command name
- * @param argv command arguments
- * @author Érick Radmann
- */
-void cmdSu(u32 argc, char* argv[]) {
-    const char* name = argc > 1 && !strEqual(argv[1], "-") ? argv[1] : "root";
-    if (strEqual(name, "root")) Vfs::user = Vfs::ROOT;
-    else if (strEqual(name, "morley")) Vfs::user = Vfs::MORLEY;
-    else fail("su", "unknown user (root or morley)");
-}
-
-/**
- * @brief sudo command: runs one command as root.
- * @param argc number of arguments, counting the command name
- * @param argv command arguments
- * @author Érick Radmann
- */
-void cmdSudo(u32 argc, char* argv[]) {
-    if (strEqual(argv[1], "su") || strEqual(argv[1], "-i")) { /* stays as that user */
-        Vfs::user = Vfs::ROOT;
-        return cmdSu(argc - 1, argv + 1);
-    }
-    u8 before = Vfs::user;
-    Vfs::user = Vfs::ROOT;
-    runCommand(argc - 1, argv + 1);
-    Vfs::user = before;
-}
-
-/**
  * @brief who command: user and where the session comes from.
  * @author Érick Radmann
  */

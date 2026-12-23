@@ -32,6 +32,7 @@ void cmdNano(u32 argc, char* argv[]);
 void cmdId(u32 argc, char* argv[]);
 void cmdSu(u32 argc, char* argv[]);
 void cmdSudo(u32 argc, char* argv[]);
+void cmdPasswd(u32 argc, char* argv[]);
 void cmdWho(u32 argc, char* argv[]);
 void cmdSh(u32 argc, char* argv[]);
 void cmdTime(u32 argc, char* argv[]);

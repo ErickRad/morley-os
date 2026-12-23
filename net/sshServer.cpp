@@ -29,7 +29,7 @@
 #define MAX_DATA 1024u        /* data per channel message */
 #define WINDOW_SIZE 2048u     /* fits in the UART receive buffer */
 #define MAC_SIZE 16u
-#define LOGIN_TIMEOUT_MS 120000u
+#define LOGIN_TIMEOUT_MS 30000u /* the console waits meanwhile */
 #define KEX_TIMEOUT_MS 15000u
 #define OUTPUT_WAIT_MS 5u /* a command that writes many short lines fills the packets */
 #define KEEPALIVE_MS 15000u
@@ -632,6 +632,12 @@ static void sendUnimplemented() {
 
 /* ------------------------------------------------------------------ login */
 
+static u8 loginUser;
+static bool isLoggedIn;
+
+u8 SshServer::user() { return loginUser; }
+bool SshServer::loggedIn() { return isLoggedIn; }
+
 /**
  * @brief Value of a base64 character.
  * @param c character
@@ -646,13 +652,14 @@ static s32 base64Value(u8 c) {
 }
 
 /**
- * @brief Looks for a key in /etc/ssh/authorized_keys.
+ * @brief Looks for a key in a file of authorized keys.
+ * @param path file
  * @param blob public key in SSH format
  * @return true if it is authorized
  * @author Érick Radmann
  */
-static bool isAuthorized(Slice blob) {
-    VfsNode* file = Vfs::resolvePath(Vfs::getRoot(), "/etc/ssh/authorized_keys");
+static bool isAuthorized(const char* path, Slice blob) {
+    VfsNode* file = Vfs::resolvePath(Vfs::getRoot(), path);
     if (file == nullptr || file->type != VfsNodeType::File) return false;
     static const char prefix[] = "ssh-ed25519 ";
     const u32 prefixLength = sizeof(prefix) - 1;
@@ -744,8 +751,10 @@ static bool authenticate() {
             Slice algorithm = message.string(), blob = message.string();
             Reader r = { blob.data, blob.length, true };
             Slice keyType = r.string(), key = r.string();
-            bool acceptable = message.ok && r.ok && user.is("root") && algorithm.is(HOST_KEY_NAME) &&
-                              keyType.is(HOST_KEY_NAME) && key.length == 32 && r.left == 0 && isAuthorized(blob);
+            bool acceptable = message.ok && r.ok && (user.is("root") || user.is("morley")) && algorithm.is(HOST_KEY_NAME) &&
+                              keyType.is(HOST_KEY_NAME) && key.length == 32 && r.left == 0 &&
+                              (isAuthorized("/etc/ssh/authorized_keys", blob) ||
+                               (user.is("morley") && isAuthorized("/home/.ssh/authorized_keys", blob)));
             if (acceptable && !isSigned) {
                 begin(MSG_AUTH_PK_OK);
                 addString(algorithm.data, algorithm.length);
@@ -755,7 +764,10 @@ static bool authenticate() {
             }
             if (acceptable) {
                 Slice signature = message.string();
+                u8 who = user.is("root") ? Vfs::ROOT : Vfs::MORLEY; /* the check below reuses the memory of the message */
                 if (message.ok && isSignatureValid(user, algorithm, blob, key.data, signature)) {
+                    loginUser = who;
+                    isLoggedIn = true;
                     begin(MSG_AUTH_SUCCESS);
                     send();
                     return true;
@@ -1039,6 +1051,7 @@ static void discardInput(u32 quietMs) {
 }
 
 const char* SshServer::serve(SessionFn session, const Transport* network) {
+    isLoggedIn = false;
     const char* problem = prepareKeys();
     if (problem != nullptr) return problem;
 

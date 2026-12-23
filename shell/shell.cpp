@@ -6,6 +6,7 @@
 
 #include "shell.h"
 #include "shellCore.h"
+#include "accounts.h"
 #include "bluetooth.h"
 #include "commands.h"
 #include "demoTasks.h"
@@ -19,6 +20,7 @@
 #include "clockDriver.h"
 #include "kernelLog.h"
 #include "llama.h"
+#include "monocypher.h"
 #include "persist.h"
 #include "sshServer.h"
 #include "ip.h"
@@ -197,8 +199,30 @@ bool requireRoot(const char* cmd) {
 }
 
 bool checkAllowed(const char* cmd, const VfsNode* node, u32 permission) {
-    if (Vfs::isAllowed(node, permission)) return true;
-    fail(cmd, "permission denied");
+    bool ok = Vfs::isAllowed(node, permission);
+    for (const VfsNode* d = node->parent; ok && d != nullptr; d = d->parent) ok = Vfs::isAllowed(d, 1);
+    if (!ok) fail(cmd, "permission denied");
+    return ok;
+}
+
+bool isVisible(const VfsNode* node) {
+    for (const VfsNode* d = node->parent; d != nullptr; d = d->parent) {
+        if (!Vfs::isAllowed(d, 1) || !Vfs::isAllowed(d, 4)) return false;
+    }
+    return true;
+}
+
+/**
+ * @brief Checks whether the user may remove or rename a node. In /tmp, only its owner may.
+ * @param cmd command name, for the error message
+ * @param node node
+ * @return true if so
+ * @author Érick Radmann
+ */
+static bool checkRemovable(const char* cmd, const VfsNode* node) {
+    if (!checkAllowed(cmd, node->parent, 2)) return false;
+    if ((node->parent->mode & 022) != 022 || Vfs::user == Vfs::ROOT || Vfs::user == node->owner || Vfs::user == node->parent->owner) return true;
+    fail(cmd, "only the owner can do this (try sudo)");
     return false;
 }
 
@@ -547,6 +571,7 @@ static void cmdLs(u32 argc, char* argv[]) {
     if (target == nullptr) return fail("ls", "path not found");
 
     bool isDir = target->type == VfsNodeType::Directory;
+    if (!checkAllowed("ls", isDir || target->parent == nullptr ? target : target->parent, 4)) return;
     for (VfsNode* n = isDir ? target->firstChild : target; n != nullptr; n = isDir ? n->nextSibling : nullptr) {
         if ((flags & 1) != 0) {
             outDetails(n);
@@ -574,6 +599,7 @@ static void cmdTree(u32 argc, char* argv[]) {
     if (root == nullptr) return fail("tree", "path not found");
     u32 depth = 0;
     for (VfsNode* n = root; n != nullptr; n = Vfs::nextInTree(n, root, &depth)) {
+        if (!isVisible(n)) continue;
         for (u32 i = 0; i < depth; i++) out("  ");
         out(n->name);
         outLine(n->type == VfsNodeType::Directory && n->parent != nullptr ? "/" : "");
@@ -591,6 +617,7 @@ static void cmdFind(u32 argc, char* argv[]) {
     if (root == nullptr) return fail("find", "path not found");
     u32 depth = 0;
     for (VfsNode* n = root; n != nullptr; n = Vfs::nextInTree(n, root, &depth)) {
+        if (!isVisible(n)) continue;
         if (argc > 2 && !contains((const u8*)n->name, strLength(n->name), argv[2])) continue;
         outPath(n);
         outChar('\n');
@@ -607,6 +634,7 @@ static void cmdCd(u32 argc, char* argv[]) {
     VfsNode* target = argc > 1 && !strEqual(argv[1], "~") ? Vfs::resolvePath(cwd, argv[1]) : homeDir;
     if (target == nullptr) return fail("cd", "path not found");
     if (target->type != VfsNodeType::Directory) return fail("cd", "not a directory");
+    if (!checkAllowed("cd", target, 1)) return;
     cwd = target;
 }
 
@@ -675,13 +703,13 @@ static void cmdRm(u32 argc, char* argv[]) {
             fail("rm", "you are inside this directory");
         } else if (node->firstChild != nullptr && !recursive) {
             fail("rm", "directory not empty (use rm -r)");
-        } else if (checkAllowed("rm", node->parent, 2)) {
+        } else if (checkRemovable("rm", node)) {
             /* always deletes the deepest leaf, until it reaches 'node' */
             for (bool done = false; !done;) {
                 VfsNode* leaf = node;
                 while (leaf->firstChild != nullptr) leaf = leaf->firstChild;
                 done = (leaf == node);
-                if (!checkAllowed("rm", leaf->parent, 2)) return;
+                if (!checkRemovable("rm", leaf)) return;
                 if (!Vfs::removeNode(leaf)) return fail("rm", "could not remove");
             }
         }
@@ -697,7 +725,7 @@ static void cmdRmdir(u32, char* argv[]) {
     VfsNode* node = Vfs::resolvePath(cwd, argv[1]);
     if (node == nullptr || node->type != VfsNodeType::Directory) return fail("rmdir", "directory not found");
     if (Vfs::isInside(cwd, node)) return fail("rmdir", "you are inside this directory");
-    if (node->parent != nullptr && !checkAllowed("rmdir", node->parent, 2)) return;
+    if (node->parent != nullptr && !checkRemovable("rmdir", node)) return;
     if (!Vfs::removeNode(node)) fail("rmdir", "not empty or part of the system");
 }
 
@@ -722,7 +750,7 @@ static bool copyNode(VfsNode* source, VfsNode* parent, const char* name) {
     }
     Text text = {};
     if (!isDirectory && !loadNode("cp", source, &text)) return false;
-    bool ok = checkAllowed("cp", target != nullptr ? target : parent, 2);
+    bool ok = (!isDirectory || checkAllowed("cp", source, 4)) && checkAllowed("cp", target != nullptr ? target : parent, 2);
     if (ok && target == nullptr) {
         target = isDirectory ? Vfs::createDirectory(parent, name) : Vfs::createFile(parent, name);
         if (target != nullptr && source->type != VfsNodeType::Device) target->mode = source->mode;
@@ -790,7 +818,8 @@ static void cmdMv(u32, char* argv[]) {
     } else if (!splitPath("mv", argv[2], &parent, name)) {
         return;
     }
-    if (target == node || !checkAllowed("mv", node->parent, 2) || !checkAllowed("mv", parent, 2)) return;
+    if (target == node || !checkRemovable("mv", node) || !checkAllowed("mv", parent, 2)) return;
+    if (target != nullptr && !checkRemovable("mv", target)) return;
     /* as in Unix, a file replaces a file */
     if (target != nullptr && (target->type != VfsNodeType::File || node->type != VfsNodeType::File)) {
         return fail("mv", "destination already exists");
@@ -945,6 +974,7 @@ static void cmdHexdump(u32 argc, char* argv[]) {
 static void cmdStat(u32, char* argv[]) {
     VfsNode* node = Vfs::resolvePath(cwd, argv[1]);
     if (node == nullptr) return fail("stat", "not found");
+    if (!isVisible(node)) return fail("stat", "permission denied");
     out("Path: ");
     outPath(node);
     out("\nType: ");
@@ -1364,35 +1394,49 @@ void outAddress(u32 address) {
     }
 }
 
+static bool loggedOut; /* the console waits for a name and a password */
+static bool serveWaiting(u32 length);
+
 /**
- * @brief Reads a line without showing it.
+ * @brief Reads a line; what is shown goes to the terminal even inside a pipe.
+ * @param prompt text shown first
  * @param text receives the line
  * @param capacity size of text
- * @return false after Ctrl+C, Ctrl+D or a closed session
+ * @param isShown true to show what is typed
+ * @return false after Ctrl+C, Ctrl+D or a closed session, or if a network session ran meanwhile
  * @author Érick Radmann
  */
-static bool readSecret(char* text, u32 capacity) {
+static bool readAnswer(const char* prompt, char* text, u32 capacity, bool isShown) {
+    Capture* outer = capture;
+    capture = nullptr;
+    out(prompt);
     u32 length = 0;
-    bool first = true;
-    while (terminal.isOpen()) {
+    bool first = true, done = false, wasServed = false;
+    while (terminal.isOpen() && !done && !wasServed) {
         char c;
         if (!terminal.get(&c)) {
+            wasServed = loggedOut && serveWaiting(0);
             Scheduler::yield();
             continue;
         }
         if (c == CTRL_C || c == CTRL_D) break;
-        if (c == '\r' || (c == '\n' && !first)) { /* a first '\n' still belongs to the command line */
-            text[length] = '\0';
-            outChar('\n');
-            return true;
-        }
+        done = c == '\r' || (c == '\n' && !first); /* a first '\n' still belongs to the command line */
         first = false;
-        if (c == 0x7F || c == 0x08) length -= length > 0;
-        else if ((u8)c >= ' ' && length < capacity - 1) text[length++] = c;
+        if (c == 0x7F || c == 0x08) {
+            if (length > 0 && isShown) out("\b \b");
+            length -= length > 0;
+        } else if ((u8)c >= ' ' && length < capacity - 1) {
+            text[length++] = c;
+            if (isShown) outChar(c);
+        }
     }
-    outLine("^C");
-    return false;
+    text[length] = '\0';
+    outLine(done || wasServed ? "" : "^C");
+    capture = outer;
+    return done;
 }
+
+bool readSecret(const char* prompt, char* text, u32 capacity) { return readAnswer(prompt, text, capacity, false); }
 
 /**
  * @brief Joins the network stored in WIFI_FILE, if any.
@@ -1426,6 +1470,8 @@ static void joinSaved() {
 static void protectSecrets() {
     VfsNode* wifi = Vfs::resolvePath(Vfs::getRoot(), WIFI_FILE);
     if (wifi != nullptr) wifi->mode = 0600;
+    VfsNode* shadow = Vfs::resolvePath(Vfs::getRoot(), "/etc/shadow");
+    if (shadow != nullptr) shadow->mode = 0600;
     for (VfsNode* n = Vfs::resolvePath(Vfs::getRoot(), "/etc/ssh")->firstChild; n != nullptr; n = n->nextSibling) n->mode = 0600;
 }
 
@@ -1436,8 +1482,7 @@ static void protectSecrets() {
  */
 static void joinNetwork(const char* name) {
     char password[64];
-    out("Password (empty for an open network): ");
-    if (!readSecret(password, sizeof(password))) return;
+    if (!readSecret("Password (empty for an open network): ", password, sizeof(password))) return;
     u32 length = strLength(password);
     if (length != 0 && length < 8) return fail("wifi", "the password must have 8 to 63 characters");
     if (strLength(name) > 32) return fail("wifi", "the network name must have up to 32 characters");
@@ -1555,9 +1600,10 @@ static void cmdDmesg(u32, char*[]) {
  * @author Érick Radmann
  */
 static void cmdExit(u32, char*[]) {
-    if (Vfs::user != Vfs::ROOT) Vfs::user = Vfs::ROOT; /* every session starts as root */
-    else if (terminal.get == SshServer::tryGetChar) exitRequested = true;
-    else fail("exit", "the console cannot be closed");
+    if (Accounts::leave()) return; /* back from su */
+    if (terminal.get == SshServer::tryGetChar) exitRequested = true;
+    else if (Accounts::hasPassword(Vfs::ROOT)) loggedOut = true;
+    else fail("exit", "the console cannot be closed while root has no password (run passwd)");
 }
 
 /**
@@ -1651,6 +1697,7 @@ const Command commands[] = {
     GROUP("USERS"),
     { "sudo",     cmdSudo,     1, false, "sudo <command>",              "run one command as root" },
     { "su",       cmdSu,       0, false, "su [root|morley]",            "change the user (exit goes back)" },
+    { "passwd",   cmdPasswd,   0, false, "passwd [-d] [root|morley]",   "set a password (-d: remove it)" },
     { "whoami",   cmdWhoami,   0, false, "whoami",                      "current user" },
     { "id",       cmdId,       0, false, "id",                          "user number" },
     { "who",      cmdWho,      0, false, "who",                         "user and where the session comes from" },
@@ -1728,7 +1775,7 @@ const Command commands[] = {
     { "man",      cmdMan,      1, false, "man <command>",               "how to use one command" },
     { "which",    cmdMan,      1, false, "which <command>",             "where a command is" },
     { "clear",    cmdClear,    0, false, "clear",                       "clear the screen" },
-    { "exit",     cmdExit,     0, false, "exit",                        "go back from su, or end the SSH session" },
+    { "exit",     cmdExit,     0, false, "exit",                        "go back from su, or end the session" },
     { "reboot",   cmdReboot,   0, true,  "reboot",                      "save the files and restart the board" },
     { "poweroff", cmdPoweroff, 0, true,  "poweroff",                    "save the files and sleep until EN is pressed" },
     { "halt",     cmdPoweroff, 0, true,  "halt",                        "same as poweroff" },
@@ -1742,6 +1789,18 @@ static char lineBuffer[SHELL_LINE_MAX];
 /* in memory that is not cleared at boot; historyCount tells what is valid */
 __attribute__((section(".dram4"))) static char historyLines[SHELL_HISTORY_MAX][SHELL_LINE_MAX];
 static u32 historyCount = 0; /* total typed so far; the buffer is circular */
+static u8 historyUser = Vfs::ROOT;
+
+/**
+ * @brief Erases the history when the user changes: a command may contain something private.
+ * @author Érick Radmann
+ */
+static void guardHistory() {
+    if (Vfs::user == historyUser) return;
+    historyUser = Vfs::user;
+    historyCount = 0;
+    crypto_wipe(historyLines, sizeof(historyLines));
+}
 
 /**
  * @brief history command.
@@ -1937,6 +1996,8 @@ void processLine(const char* line) {
  * @author Érick Radmann
  */
 static void printPrompt() {
+    if (loggedOut) return;
+    guardHistory();
     outPath(cwd);
     out(Vfs::user == Vfs::ROOT ? " # " : " $ ");
 }
@@ -1969,8 +2030,10 @@ static void interact();
  */
 static u32 sshSession(const char* command, bool hasTerminal) {
     VfsNode* consoleDirectory = cwd;
-    u8 consoleUser = Vfs::user;
-    Vfs::user = Vfs::ROOT;
+    Accounts::Session console = Accounts::begin(SshServer::user());
+    bool consoleLoggedOut = loggedOut;
+    loggedOut = false;
+    guardHistory();
     terminal = { SshServer::tryGetChar, SshServer::putChar, SshServer::flush, SshServer::isOpen, hasTerminal };
     cwd = homeDir;
     commandFailed = false;
@@ -1984,7 +2047,8 @@ static u32 sshSession(const char* command, bool hasTerminal) {
     }
     terminal.flush();
     StatusLed::session(false);
-    Vfs::user = consoleUser;
+    Accounts::end(console);
+    loggedOut = consoleLoggedOut;
     terminal = uartTerminal;
     exitRequested = false;
     /* the session may have removed the directory the console was in */
@@ -2011,6 +2075,8 @@ static bool consoleWanted; /* Ctrl+C typed on the console during a network sessi
 static bool consoleTold;   /* another key was typed, and answered with the reason for the wait */
 
 static Connection* sshClient;
+static u32 waitMs, waitSince; /* no network session starts in this time, after one that did not log in */
+#define WAIT_LAST_MS 32000u
 
 /**
  * @brief Tells whether a network session may go on.
@@ -2058,6 +2124,9 @@ static void serveNetwork(u32 length) {
     const char* problem = SshServer::serve(sshSession, overNetwork ? &network : &bluetooth);
     if (overNetwork) Ip::close(sshClient);
     else Bluetooth::close();
+    /* strangers cannot keep the console busy, nor try keys quickly */
+    waitMs = SshServer::loggedIn() ? 0 : waitMs == 0 ? 1000 : waitMs < WAIT_LAST_MS ? waitMs * 2 : WAIT_LAST_MS;
+    waitSince = Scheduler::currentTick();
     overNetwork = overBluetooth = false;
     if (problem != nullptr) KernelLog::Line("ssh", KernelLog::Level::Warning) << problem;
     KernelLog::Line("ssh") << "connection ended";
@@ -2069,10 +2138,51 @@ static void serveNetwork(u32 length) {
 }
 
 /**
+ * @brief Serves a client that is waiting on the Wi-Fi or the Bluetooth.
+ * @param length characters typed so far on the console line
+ * @return true if there was one
+ * @author Érick Radmann
+ */
+static bool serveWaiting(u32 length) {
+    if (waitMs != 0 && Scheduler::currentTick() - waitSince < waitMs) return false;
+    sshClient = Ip::accept();
+    if (sshClient == nullptr && !Bluetooth::accept()) return false;
+    serveNetwork(length);
+    return true;
+}
+
+/**
+ * @brief Asks for a name and a password on the console, until they are right. Keys keep working on the network.
+ * @author Érick Radmann
+ */
+static void login() {
+    char name[16], password[65];
+    while (loggedOut) {
+        u8 user = Vfs::ROOT;
+        if (!readAnswer("\nmorley login: ", name, sizeof(name), true)) continue;
+        if (strEqual(name, "sshd")) { /* tools/morley-ssh.py; the client needs a key */
+            serveSsh();
+            continue;
+        }
+        if (name[0] == '\0' || !readAnswer("Password: ", password, sizeof(password), false)) continue;
+        bool isKnown = Accounts::find(name, &user); /* an unknown name takes as long as a wrong password */
+        if (Accounts::check(user, password) && isKnown) {
+            Vfs::user = user;
+            cwd = homeDir;
+            loggedOut = false;
+        } else {
+            outLine("Login incorrect");
+        }
+    }
+    outChar('\n');
+}
+
+/**
  * @brief Reads and runs lines until the session ends (the console never ends).
  * @author Érick Radmann
  */
 static void interact() {
+    if (loggedOut) login();
     outChar('\n');
     char* motd[] = { (char*)"cat", (char*)"/etc/motd" };
     cmdCat(2, motd);
@@ -2086,10 +2196,7 @@ static void interact() {
     while (terminal.isOpen() && !exitRequested) {
         char c;
         if (!terminal.get(&c)) {
-            if (terminal.get == UartDriver::tryGetChar && ((sshClient = Ip::accept()) != nullptr || Bluetooth::accept())) {
-                serveNetwork(length);
-                historyPosition = historyCount;
-            }
+            if (terminal.get == UartDriver::tryGetChar && serveWaiting(length)) historyPosition = historyCount;
             Scheduler::yield();
             continue;
         }
@@ -2123,6 +2230,7 @@ static void interact() {
             length = 0;
             historyPosition = historyCount;
             if (sshRequested) serveSsh();
+            if (loggedOut) login();
             if (!exitRequested) printPrompt();
         } else if (c == CTRL_C) {
             outLine("^C");
@@ -2148,6 +2256,7 @@ void Shell::runLoop(void*) {
     KernelLog::endBoot();
     protectSecrets();
     joinSaved();
+    loggedOut = Accounts::hasPassword(Vfs::ROOT);
     interact();
 }
 

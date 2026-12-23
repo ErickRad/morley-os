@@ -89,8 +89,8 @@ def start_server(port):
 def relay(port, read_fd, write):
     """Relays bytes until the session ends.
 
-    SECURITY: after END the serial port is a root console without a password again,
-    so nothing else from the client may be sent.
+    SECURITY: after END the serial port is the console again, open to root if there is no
+    password, so nothing else from the client may be sent.
 
     @param port serial port
     @param read_fd descriptor the client data comes from
@@ -142,7 +142,9 @@ def setup(port, key_file):
         port.reset_input_buffer()
         for byte in command.encode() + b"\r":
             port.write(bytes([byte]))
-        reply = read_until(port, rb"\n/[^\n]* [#$] $", 5)
+        reply = read_until(port, rb"\n/[^\n]* [#$] $|login: $", 5)
+        if reply.endswith(b"login: "):
+            raise SystemExit("morley-ssh: log in as root on the console first")
         if reply.endswith(b"$ "):
             raise SystemExit("morley-ssh: the console is not root; type exit on it first")
         if not reply.endswith(b"# "):
@@ -155,6 +157,7 @@ def setup(port, key_file):
         log("this key was already authorized")
     else:
         run(f"echo {line} >> /etc/ssh/authorized_keys")
+    run("touch /etc/ssh/seed; chmod 600 /etc/ssh/seed")
     # added to the current seed, so existing entropy is never reduced
     run(f"echo {secrets.token_hex(32)} >> /etc/ssh/seed")
     # the command holding the seed stays in the history: push it out

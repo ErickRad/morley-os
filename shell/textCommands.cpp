@@ -341,7 +341,7 @@ void cmdDu(u32 argc, char* argv[]) {
     if (root == nullptr) return fail("du", "path not found");
     u32 depth = 0;
     for (VfsNode* n = root; n != nullptr; n = Vfs::nextInTree(n, root, &depth)) {
-        if (n != root && n->type != VfsNodeType::Directory) continue;
+        if ((n != root && n->type != VfsNodeType::Directory) || !isVisible(n)) continue;
         u32 total = 0, inner = 0;
         for (VfsNode* f = n; f != nullptr; f = Vfs::nextInTree(f, n, &inner)) total += f->dataSize;
         outAligned(total, 7);

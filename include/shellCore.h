@@ -93,14 +93,32 @@ bool pauseFor(u32 ms);
 bool requireRoot(const char* cmd);
 
 /**
- * @brief Checks the permissions of a node.
+ * @brief Checks the permissions of a node, and of the directories it is in.
  * @param cmd command name, used in the error message
  * @param node file system node
- * @param permission 4 to read, 2 to write
+ * @param permission 4 to read, 2 to write, 1 to enter a directory
  * @return false if refused (the error was already shown)
  * @author Érick Radmann
  */
 bool checkAllowed(const char* cmd, const VfsNode* node, u32 permission);
+
+/**
+ * @brief Tells whether the user may see that a node exists.
+ * @param node file system node
+ * @return false if it is inside a directory closed to the user
+ * @author Érick Radmann
+ */
+bool isVisible(const VfsNode* node);
+
+/**
+ * @brief Asks for something that must not appear on the screen.
+ * @param prompt text shown first, on the terminal even inside a pipe
+ * @param text receives the line
+ * @param capacity size of text
+ * @return false after Ctrl+C, Ctrl+D or a closed session
+ * @author Érick Radmann
+ */
+bool readSecret(const char* prompt, char* text, u32 capacity);
 
 /**
  * @brief Removes the leading options, such as -r or -la, from the arguments.

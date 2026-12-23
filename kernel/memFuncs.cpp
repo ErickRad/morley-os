@@ -101,3 +101,19 @@ extern "C" u64 __bswapdi2(u64 value) {
     for (u32 i = 0; i < 8; i++) to.bytes[i] = from.bytes[7 - i];
     return to.word;
 }
+
+/**
+ * @brief Remainder of 64-bit numbers, which Argon2 needs and the compiler takes from a library built for another ABI.
+ * @param n dividend
+ * @param d divisor, not zero and below 2^63
+ * @return n % d
+ * @author Érick Radmann
+ */
+extern "C" u64 __umoddi3(u64 n, u64 d) {
+    u64 rest = 0;
+    for (u32 bit = 64; bit > 0; bit--) {
+        rest = rest << 1 | (n >> (bit - 1) & 1);
+        if (rest >= d) rest -= d;
+    }
+    return rest;
+}
