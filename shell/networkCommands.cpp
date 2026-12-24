@@ -451,7 +451,7 @@ static bool download(const char* cmd, const char* url) {
         return false;
     }
     if (!connectTo(cmd, host, port)) return false;
-    __attribute__((section(".dram3"))) static char header[2048]; /* first the request, which must leave in one piece, and then the answer */
+    char header[2048]; /* first the request, which must leave in one piece, and then the answer */
     /* with 1.0 the server closes the connection at the end, and does not split the page */
     const char* const parts[] = {
         "GET ", *url == '/' ? url : "/",

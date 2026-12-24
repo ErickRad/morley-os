@@ -1786,10 +1786,40 @@ const u32 commandCount = sizeof(commands) / sizeof(commands[0]);
 /* ----------------------------------------------------------- command line */
 
 static char lineBuffer[SHELL_LINE_MAX];
-/* in memory that is not cleared at boot; historyCount tells what is valid */
-__attribute__((section(".dram4"))) static char historyLines[SHELL_HISTORY_MAX][SHELL_LINE_MAX];
-static u32 historyCount = 0; /* total typed so far; the buffer is circular */
+static char history[1024];    /* the last lines, one after the other, each with its final zero */
+static u32 historyUsed, historyKept;
+static u32 historyCount = 0; /* total typed so far */
 static u8 historyUser = Vfs::ROOT;
+
+/**
+ * @brief Line of the history.
+ * @param number its number, one of the last historyKept
+ * @return text
+ * @author Érick Radmann
+ */
+static const char* historyLine(u32 number) {
+    const char* line = history;
+    for (u32 skip = number + historyKept - historyCount; skip > 0; skip--) line += strLength(line) + 1;
+    return line;
+}
+
+/**
+ * @brief Adds a line to the history; the oldest ones leave to give it room.
+ * @param line text, shorter than SHELL_LINE_MAX
+ * @author Érick Radmann
+ */
+static void keepHistory(const char* line) {
+    u32 size = strLength(line) + 1;
+    while (historyUsed + size > sizeof(history)) {
+        u32 oldest = strLength(history) + 1;
+        historyUsed -= oldest;
+        historyKept--;
+        for (u32 i = 0; i < historyUsed; i++) history[i] = history[i + oldest];
+    }
+    for (u32 i = 0; i < size; i++) history[historyUsed++] = line[i];
+    historyKept++;
+    historyCount++;
+}
 
 /**
  * @brief Erases the history when the user changes: a command may contain something private.
@@ -1799,7 +1829,8 @@ static void guardHistory() {
     if (Vfs::user == historyUser) return;
     historyUser = Vfs::user;
     historyCount = 0;
-    crypto_wipe(historyLines, sizeof(historyLines));
+    historyUsed = historyKept = 0;
+    crypto_wipe(history, sizeof(history));
 }
 
 /**
@@ -1807,11 +1838,10 @@ static void guardHistory() {
  * @author Érick Radmann
  */
 static void cmdHistory(u32, char*[]) {
-    u32 first = historyCount > SHELL_HISTORY_MAX ? historyCount - SHELL_HISTORY_MAX : 0;
-    for (u32 i = first; i < historyCount; i++) {
+    for (u32 i = historyCount - historyKept; i < historyCount; i++) {
         outU32(i + 1);
         out("  ");
-        outLine(historyLines[i % SHELL_HISTORY_MAX]);
+        outLine(historyLine(i));
     }
 }
 
@@ -2207,13 +2237,12 @@ static void interact() {
             escapeState = c == '[' ? 2 : 0;
         } else if (escapeState == 2) {
             escapeState = 0;
-            if (c == 'A' && historyPosition > 0 && historyCount - historyPosition < SHELL_HISTORY_MAX) {
+            if (c == 'A' && historyPosition > 0 && historyCount - historyPosition < historyKept) {
                 historyPosition--;
-                length = replaceLine(length, historyLines[historyPosition % SHELL_HISTORY_MAX]);
+                length = replaceLine(length, historyLine(historyPosition));
             } else if (c == 'B' && historyPosition < historyCount) {
                 historyPosition++;
-                length = replaceLine(length, historyPosition == historyCount
-                                                 ? "" : historyLines[historyPosition % SHELL_HISTORY_MAX]);
+                length = replaceLine(length, historyPosition == historyCount ? "" : historyLine(historyPosition));
             }
         } else if (c == 0x1B) {
             escapeState = 1;
@@ -2223,8 +2252,7 @@ static void interact() {
             outChar('\n');
             lineBuffer[length] = '\0';
             if (length > 0) {
-                char* slot = historyLines[historyCount++ % SHELL_HISTORY_MAX];
-                for (u32 i = 0; i <= length; i++) slot[i] = lineBuffer[i];
+                keepHistory(lineBuffer);
                 processLine(lineBuffer);
             }
             length = 0;

@@ -76,13 +76,6 @@ public:
     };
 
     /**
-     * @brief Reserves the memory; later calls do nothing.
-     * @return false if there is not enough
-     * @author Érick Radmann
-     */
-    static bool prepare();
-
-    /**
      * @brief Starts asking for an address. An open connection survives if the address stays the same.
      * @param address own hardware address
      * @author Érick Radmann

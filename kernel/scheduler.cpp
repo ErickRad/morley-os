@@ -15,10 +15,10 @@
 #define AGING_TICKS      10u
 #define CYCLES_PER_TICK  (CPU_FREQ_HZ / KERNEL_TICK_HZ)
 
-Thread Scheduler::threadTable[MAX_THREADS];
+Thread* Scheduler::threadTable[MAX_THREADS];
 Spinlock Scheduler::schedulerLock;
 volatile u32 Scheduler::globalTickCount = 0;
-u32 Scheduler::currentThreadIndex[NUM_CORES] = { (u32)-1, (u32)-1 };
+Thread* Scheduler::currentThreads[NUM_CORES];
 
 static u32 nextThreadIdCounter = 1;
 static u32 turnCounter;
@@ -87,9 +87,7 @@ static inline bool isIdle(const Thread& t) {
 }
 
 void Scheduler::init() {
-    for (u32 i = 0; i < MAX_THREADS; i++) {
-        threadTable[i].state = ThreadState::Unused;
-    }
+    for (Thread*& t : threadTable) t = nullptr;
 }
 
 s32 Scheduler::createThread(const char* name, ThreadEntryFunc entry, void* arg,
@@ -100,7 +98,7 @@ s32 Scheduler::createThread(const char* name, ThreadEntryFunc entry, void* arg,
 
     s32 freeSlot = -1;
     for (u32 i = 0; i < MAX_THREADS; i++) {
-        if (threadTable[i].state == ThreadState::Unused) {
+        if (threadTable[i] == nullptr) {
             freeSlot = (s32)i;
             break;
         }
@@ -109,13 +107,14 @@ s32 Scheduler::createThread(const char* name, ThreadEntryFunc entry, void* arg,
         return -1;
     }
 
-    Thread& t = threadTable[freeSlot];
-
-    /* allocates the stack from the kernel heap (see kernelHeap.h) */
-    u8* stack = kernelHeapAlloc(stackSize, 16);
+    /* the stack and, after it, the record of the thread */
+    stackSize = (stackSize + 15) & ~15u;
+    u8* stack = kernelHeapAlloc(stackSize + sizeof(Thread), 16);
     if (stack == nullptr) {
         return -1;
     }
+    threadTable[freeSlot] = (Thread*)(stack + stackSize);
+    Thread& t = *threadTable[freeSlot];
 
     for (u32 at = 0; at + 4 <= stackSize; at += 4) *(u32*)(stack + at) = STACK_FILL;
 
@@ -160,9 +159,7 @@ s32 Scheduler::createThread(const char* name, ThreadEntryFunc entry, void* arg,
 }
 
 Thread* Scheduler::currentThreadOnCore(u32 coreId) {
-    u32 idx = currentThreadIndex[coreId];
-    if (idx == (u32)-1) return nullptr;
-    return &threadTable[idx];
+    return currentThreads[coreId];
 }
 
 u32 Scheduler::currentTick() {
@@ -171,7 +168,7 @@ u32 Scheduler::currentTick() {
 
 void Scheduler::wakeCoreOf(const Thread& t) {
     u32 coreId = t.assignedCore == SCHEDULER_ANY_CORE ? thisCore() : t.assignedCore;
-    if (currentThreadIndex[coreId] != (u32)-1) poke(coreId); /* before that, the first tick starts it */
+    if (currentThreads[coreId] != nullptr) poke(coreId); /* before that, the first tick starts it */
 }
 
 /* The ready thread with the highest effective priority wins; among equals, the
@@ -180,7 +177,9 @@ void Scheduler::wakeCoreOf(const Thread& t) {
 Thread* Scheduler::selectNextReadyThread(u32 coreId) {
     Thread* best = nullptr;
     Thread* idle = nullptr;
-    for (Thread& t : threadTable) {
+    for (Thread* slot : threadTable) {
+        if (slot == nullptr) continue;
+        Thread& t = *slot;
         bool waits = t.state == ThreadState::Sleeping || (t.state == ThreadState::Blocked && !t.waitsForever);
         if (waits && (s32)(globalTickCount - t.sleepUntilTick) >= 0) {
             t.state = ThreadState::Ready;
@@ -206,9 +205,9 @@ void Scheduler::onTimerTickFromIsr(u32 coreId) {
     /* only core 0 advances the global clock, avoiding double counting */
     if (coreId == CORE_PRO && ++globalTickCount % AGING_TICKS == 0) {
         /* aging: a thread that waits becomes more important, so none waits forever */
-        for (Thread& t : threadTable) {
-            if (t.state == ThreadState::Ready && !isIdle(t) && t.effectivePriority < SCHEDULER_MAX_PRIORITY) {
-                t.effectivePriority += SCHEDULER_AGING_STEP;
+        for (Thread* t : threadTable) {
+            if (t != nullptr && t->state == ThreadState::Ready && !isIdle(*t) && t->effectivePriority < SCHEDULER_MAX_PRIORITY) {
+                t->effectivePriority += SCHEDULER_AGING_STEP;
             }
         }
     }
@@ -255,7 +254,7 @@ void Scheduler::switchFromIsr(ThreadContext* interruptedCtx, u32 coreId) {
         if (current->state == ThreadState::Zombie) current->sleepUntilTick = globalTickCount + 2;
         copyThreadContext(&current->context, interruptedCtx);
     }
-    currentThreadIndex[coreId] = next == nullptr ? (u32)-1 : (u32)(next - threadTable);
+    currentThreads[coreId] = next;
 
     /* replaces the ISR scratch with the new thread's context; the assembly
        trampoline restores whatever is there. Inside the lock: the previous thread is
@@ -325,8 +324,9 @@ bool Semaphore::take(u32 ticks) {
 void Semaphore::give() {
     IrqSafeLockGuard guard(Scheduler::schedulerLock);
     Thread* first = nullptr;
-    for (Thread& t : Scheduler::threadTable) {
-        if (t.state != ThreadState::Blocked || t.waitingOn != this) continue;
+    for (Thread* slot : Scheduler::threadTable) {
+        if (slot == nullptr || slot->state != ThreadState::Blocked || slot->waitingOn != this) continue;
+        Thread& t = *slot;
         if (first == nullptr || t.basePriority > first->basePriority ||
             (t.basePriority == first->basePriority && (s32)(t.turn - first->turn) < 0)) first = &t;
     }
@@ -348,23 +348,19 @@ u32 Scheduler::unusedStack(const Thread& t) {
 }
 
 Thread* Scheduler::findThread(u32 threadId) {
-    for (u32 i = 0; i < MAX_THREADS; i++) {
-        Thread& t = threadTable[i];
-        if (t.threadId == threadId && t.state != ThreadState::Unused && t.state != ThreadState::Zombie) {
-            return &t;
-        }
+    for (Thread* t : threadTable) {
+        if (t != nullptr && t->threadId == threadId && t->state != ThreadState::Zombie) return t;
     }
     return nullptr;
 }
 
 void Scheduler::reapZombiesLocked() {
-    for (u32 i = 0; i < MAX_THREADS; i++) {
-        Thread& t = threadTable[i];
-        if (t.state != ThreadState::Zombie) continue;
-        if (i == currentThreadIndex[CORE_PRO] || i == currentThreadIndex[CORE_APP]) continue;
-        if ((s32)(globalTickCount - t.sleepUntilTick) < 0) continue;
-        kernelHeapFree(t.stackBase);
-        t.state = ThreadState::Unused;
+    for (Thread*& t : threadTable) {
+        if (t == nullptr || t->state != ThreadState::Zombie) continue;
+        if (t == currentThreads[CORE_PRO] || t == currentThreads[CORE_APP]) continue;
+        if ((s32)(globalTickCount - t->sleepUntilTick) < 0) continue;
+        kernelHeapFree(t->stackBase); /* the record goes with it */
+        t = nullptr;
     }
 }
 
@@ -375,8 +371,8 @@ void Scheduler::reapZombies() {
 
 bool Scheduler::snapshotThread(u32 slot, Thread* out) {
     IrqSafeLockGuard guard(schedulerLock);
-    if (slot >= MAX_THREADS || threadTable[slot].state == ThreadState::Unused) return false;
-    *out = threadTable[slot];
+    if (slot >= MAX_THREADS || threadTable[slot] == nullptr) return false;
+    *out = *threadTable[slot];
     return true;
 }
 

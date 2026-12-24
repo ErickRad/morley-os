@@ -646,7 +646,7 @@ void Connection::poll() {
     u32 now = Scheduler::currentTick();
     if (dialing && state == Tcp::Closed) startDial();
     if (state == Tcp::Closed) {
-        if (!taken && inData != nullptr && this != &sshPort) { /* nobody uses it: return the memory */
+        if (!taken && inData != nullptr) { /* nobody uses it: return the memory */
             kernelHeapFree(inData);
             inData = nullptr;
         }
@@ -1126,8 +1126,6 @@ void Ip::poll() {
     pollTcp();
     pollQuestion();
 }
-
-bool Ip::prepare() { return sshPort.allocate(); }
 
 void Ip::linkUp(const u8 address[6]) {
     copy(self, address, 6);

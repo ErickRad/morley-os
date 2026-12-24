@@ -5,6 +5,7 @@
  */
 
 #include "sshServer.h"
+#include "kernelHeap.h"
 #include "monocypher.h"
 #include "monocypher-ed25519.h"
 #include "persist.h"
@@ -130,12 +131,24 @@ struct Reader {
     }
 };
 
+/**
+ * @brief What only exists during a session, in the heap.
+ * @author Érick Radmann
+ */
+struct Buffers {
+    u8 rx[4 + MAX_PACKET + MAC_SIZE];
+    u8 tx[4 + 1 + MAX_DATA + 512 + MAC_SIZE];
+    u8 input[WINDOW_SIZE];
+    u8 output[MAX_DATA];
+    char clientVersion[256];
+    char command[SHELL_LINE_MAX];
+};
+
+static Buffers* buffers;
 static Direction in, out;
-static u8 rx[4 + MAX_PACKET + MAC_SIZE];
 static u32 rxHave;
 static u32 rxLength;                 /* packet_length already decrypted; 0 = not read yet */
 static Reader message;               /* received message, after the type byte */
-static u8 tx[4 + 1 + MAX_DATA + 512 + MAC_SIZE];
 static u32 txLength;
 
 /**
@@ -156,7 +169,6 @@ static bool firstKexDone;
 static u8 sessionId[32];
 static u8 hostSecret[64];
 static u8 hostPublic[32];
-static char clientVersion[256];
 static u32 lastReceived;
 static bool keepaliveSent;
 
@@ -165,12 +177,9 @@ static bool channelClosing;          /* EOF or CLOSE received */
 static bool started;                 /* asked for shell or exec */
 static bool hasTerminal;
 static bool hasCommand;
-static char command[SHELL_LINE_MAX];
 static u32 peerChannel, peerWindow, peerMaxData;
-__attribute__((section(".dram4"))) static u8 input[WINDOW_SIZE];
 static u32 inputRead, inputWritten;
 static u32 consumed;                 /* bytes read and not yet returned to the client's window */
-static u8 output[MAX_DATA];
 static u32 outputSince; /* when the first byte waiting was written */
 static u32 outputLength;
 
@@ -215,7 +224,7 @@ static void storeWord(u8* at, u32 value) {
  * @author Érick Radmann
  */
 static void begin(u8 type) {
-    tx[5] = type;
+    buffers->tx[5] = type;
     txLength = 6;
 }
 
@@ -226,11 +235,11 @@ static void begin(u8 type) {
  * @author Érick Radmann
  */
 static void addBytes(const u8* data, u32 length) {
-    if (txLength + length > sizeof(tx) - 64) { /* room for padding and MAC; never happens with the current limits */
+    if (txLength + length > sizeof(buffers->tx) - 64) { /* room for padding and MAC; never happens with the current limits */
         connected = false;
         return;
     }
-    copyBytes(tx + txLength, data, length);
+    copyBytes(buffers->tx + txLength, data, length);
     txLength += length;
 }
 
@@ -311,22 +320,22 @@ static void send() {
     u32 aligned = out.encrypted ? txLength - 4 : txLength;
     u32 padding = 8 - aligned % 8;
     if (padding < 4) padding += 8;
-    Random::fill(tx + txLength, padding);
-    tx[4] = (u8)padding;
+    Random::fill(buffers->tx + txLength, padding);
+    buffers->tx[4] = (u8)padding;
     txLength += padding;
     u32 bodyLength = txLength - 4;
-    storeWord(tx, bodyLength);
+    storeWord(buffers->tx, bodyLength);
 
     if (out.encrypted) {
         u8 nonce[8];
         makeNonce(nonce, out.sequence);
-        crypto_chacha20_djb(tx, tx, 4, out.headerKey, nonce, 0);
-        crypto_chacha20_djb(tx + 4, tx + 4, bodyLength, out.mainKey, nonce, 1);
-        packetMac(tx + txLength, tx, txLength, out, nonce);
+        crypto_chacha20_djb(buffers->tx, buffers->tx, 4, out.headerKey, nonce, 0);
+        crypto_chacha20_djb(buffers->tx + 4, buffers->tx + 4, bodyLength, out.mainKey, nonce, 1);
+        packetMac(buffers->tx + txLength, buffers->tx, txLength, out, nonce);
         txLength += MAC_SIZE;
     }
     out.sequence++;
-    transport.put(tx, txLength);
+    transport.put(buffers->tx, txLength);
 }
 
 /**
@@ -353,7 +362,7 @@ static void disconnect(u32 reason, const char* text) {
  */
 static bool fillTo(u32 wanted) {
     char c;
-    while (rxHave < wanted && transport.get(&c)) rx[rxHave++] = (u8)c;
+    while (rxHave < wanted && transport.get(&c)) buffers->rx[rxHave++] = (u8)c;
     if (rxHave >= wanted) return true;
     if (!transport.isOpen()) connected = false;
     return false;
@@ -371,7 +380,7 @@ static u8 tryReceive() {
 
     if (rxLength == 0) {
         u8 header[4];
-        copyBytes(header, rx, 4);
+        copyBytes(header, buffers->rx, 4);
         if (in.encrypted) crypto_chacha20_djb(header, header, 4, in.headerKey, nonce, 0);
         Reader r = { header, 4, true };
         u32 length = r.word();
@@ -386,36 +395,36 @@ static u8 tryReceive() {
 
     if (in.encrypted) {
         u8 mac[MAC_SIZE];
-        packetMac(mac, rx, 4 + rxLength, in, nonce);
-        if (crypto_verify16(mac, rx + 4 + rxLength) != 0) {
+        packetMac(mac, buffers->rx, 4 + rxLength, in, nonce);
+        if (crypto_verify16(mac, buffers->rx + 4 + rxLength) != 0) {
             disconnect(5, "invalid MAC");
             return MSG_NONE;
         }
-        crypto_chacha20_djb(rx + 4, rx + 4, rxLength, in.mainKey, nonce, 1);
+        crypto_chacha20_djb(buffers->rx + 4, buffers->rx + 4, rxLength, in.mainKey, nonce, 1);
     }
     in.sequence++;
     u32 length = rxLength;
     rxHave = 0;
     rxLength = 0;
 
-    u32 padding = rx[4];
+    u32 padding = buffers->rx[4];
     if (padding < 4 || padding + 2 > length) {
         disconnect(2, "invalid padding");
         return MSG_NONE;
     }
     lastReceived = Scheduler::currentTick();
     keepaliveSent = false;
-    message = { rx + 6, length - padding - 2, true };
-    if (rx[5] == MSG_DISCONNECT) {
+    message = { buffers->rx + 6, length - padding - 2, true };
+    if (buffers->rx[5] == MSG_DISCONNECT) {
         connected = false;
         return MSG_NONE;
     }
-    if (rx[5] == MSG_IGNORE || rx[5] == MSG_DEBUG || rx[5] == MSG_UNIMPLEMENTED) {
+    if (buffers->rx[5] == MSG_IGNORE || buffers->rx[5] == MSG_DEBUG || buffers->rx[5] == MSG_UNIMPLEMENTED) {
         /* strict kex: none of these may appear before encryption */
         if (!firstKexDone) disconnect(3, "unexpected message during key exchange");
         return MSG_NONE;
     }
-    return rx[5];
+    return buffers->rx[5];
 }
 
 /**
@@ -501,7 +510,7 @@ static void deriveKeys(Direction* d, const u8* secret, u32 secretLength, const u
  */
 static bool exchangeKeys() {
     Sha256 transcript;
-    hashString(transcript, (const u8*)clientVersion, textLength(clientVersion));
+    hashString(transcript, (const u8*)buffers->clientVersion, textLength(buffers->clientVersion));
     hashString(transcript, (const u8*)SERVER_VERSION, textLength(SERVER_VERSION));
     hashString(transcript, message.p - 1, message.left + 1);
 
@@ -545,7 +554,7 @@ static bool exchangeKeys() {
     addText("");
     addByte(0);
     addWord(0);
-    hashString(transcript, tx + 5, txLength - 5);
+    hashString(transcript, buffers->tx + 5, txLength - 5);
     send();
 
     u8 type = receive(KEX_TIMEOUT_MS);
@@ -716,7 +725,7 @@ static bool isSignatureValid(Slice user, Slice algorithm, Slice blob, const u8* 
     addByte(1);
     addString(algorithm.data, algorithm.length);
     addString(blob.data, blob.length);
-    return connected && crypto_ed25519_check(signature.data, key, tx + 5, txLength - 5) == 0;
+    return connected && crypto_ed25519_check(signature.data, key, buffers->tx + 5, txLength - 5) == 0;
 }
 
 /**
@@ -800,9 +809,9 @@ static void handleChannelRequest() {
         ok = started = true;
     } else if (type.is("exec") && !started) {
         Slice text = message.string();
-        if (message.ok && text.length < sizeof(command)) {
-            copyBytes((u8*)command, text.data, text.length);
-            command[text.length] = '\0';
+        if (message.ok && text.length < sizeof(buffers->command)) {
+            copyBytes((u8*)buffers->command, text.data, text.length);
+            buffers->command[text.length] = '\0';
             ok = started = hasCommand = true;
         }
     }
@@ -863,7 +872,7 @@ static void handleMessage(u8 type) {
             disconnect(2, "window exceeded");
             return;
         }
-        for (u32 i = 0; i < data.length; i++) input[inputWritten++ % WINDOW_SIZE] = data.data[i];
+        for (u32 i = 0; i < data.length; i++) buffers->input[inputWritten++ % WINDOW_SIZE] = data.data[i];
     } else if (type == MSG_CHANNEL_REQUEST) {
         handleChannelRequest();
     } else if (type == MSG_CHANNEL_CLOSE) {
@@ -914,7 +923,7 @@ void SshServer::flush() {
         }
         begin(MSG_CHANNEL_DATA);
         addWord(peerChannel);
-        addString(output + sent, n);
+        addString(buffers->output + sent, n);
         send();
         peerWindow -= n;
         sent += n;
@@ -924,8 +933,8 @@ void SshServer::flush() {
 
 void SshServer::putChar(char c) {
     if (outputLength == 0) outputSince = Scheduler::currentTick();
-    output[outputLength++] = (u8)c;
-    if (outputLength == sizeof(output)) flush();
+    buffers->output[outputLength++] = (u8)c;
+    if (outputLength == sizeof(buffers->output)) flush();
 }
 
 bool SshServer::tryGetChar(char* c) {
@@ -937,7 +946,7 @@ bool SshServer::tryGetChar(char* c) {
             return channelClosing && isOpen();
         }
     }
-    *c = (char)input[inputRead++ % WINDOW_SIZE];
+    *c = (char)buffers->input[inputRead++ % WINDOW_SIZE];
     if (++consumed >= WINDOW_SIZE / 2 && isOpen()) {
         begin(MSG_WINDOW_ADJUST);
         addWord(peerChannel);
@@ -966,16 +975,16 @@ static bool readClientVersion() {
             continue;
         }
         if (c == '\n') {
-            if (length > 0 && clientVersion[length - 1] == '\r') length--;
-            clientVersion[length] = '\0';
+            if (length > 0 && buffers->clientVersion[length - 1] == '\r') length--;
+            buffers->clientVersion[length] = '\0';
             static const char prefix[] = "SSH-2.0-";
             for (u32 i = 0; i < 8; i++) {
-                if (i >= length || clientVersion[i] != prefix[i]) return false;
+                if (i >= length || buffers->clientVersion[i] != prefix[i]) return false;
             }
             return true;
         }
-        if (length == sizeof(clientVersion) - 1) return false;
-        clientVersion[length++] = c;
+        if (length == sizeof(buffers->clientVersion) - 1) return false;
+        buffers->clientVersion[length++] = c;
     }
     return false;
 }
@@ -1055,6 +1064,8 @@ const char* SshServer::serve(SessionFn session, const Transport* network) {
     const char* problem = prepareKeys();
     if (problem != nullptr) return problem;
 
+    buffers = (Buffers*)kernelHeapAlloc(sizeof(Buffers), 4);
+    if (buffers == nullptr) return "out of memory";
     in = {};
     out = {};
     rxHave = rxLength = 0;
@@ -1080,7 +1091,7 @@ const char* SshServer::serve(SessionFn session, const Transport* network) {
                 Scheduler::yield();
             }
             if (isOpen() && started) {
-                u32 status = session(hasCommand ? command : nullptr, hasTerminal);
+                u32 status = session(hasCommand ? buffers->command : nullptr, hasTerminal);
                 flush();
                 if (isOpen()) {
                     begin(MSG_CHANNEL_REQUEST);
@@ -1109,6 +1120,9 @@ const char* SshServer::serve(SessionFn session, const Transport* network) {
     crypto_wipe(&in, sizeof(in));
     crypto_wipe(&out, sizeof(out));
     crypto_wipe(hostSecret, sizeof(hostSecret));
+    crypto_wipe(buffers, sizeof(*buffers));
+    kernelHeapFree((u8*)buffers);
+    buffers = nullptr;
     if (network != nullptr) return nullptr;
 
     /* SECURITY: the UART becomes a console without a password again. The bridge on the PC

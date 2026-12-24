@@ -121,7 +121,7 @@ SECTIONS
     {
         _heapStart = .;
 
-        . += 0x24200;
+        . += 0x27600; /* the largest that still leaves room for the kernel, below */
 
         _heapEnd = .;
     } > dram_seg
@@ -217,15 +217,11 @@ SECTIONS
     _upperHeapStart = ORIGIN(dram2_seg);
     _upperHeapEnd = ORIGIN(dram2_seg) + LENGTH(dram2_seg);
 
-    .dram3 (NOLOAD) :
-    {
-        *(.dram3)
-    } > dram3_seg
-
-    .dram4 (NOLOAD) :
-    {
-        *(.dram4)
-    } > dram4_seg
+    /* the others: small memories between those of the ROM and of the radio module */
+    _thirdHeapStart = ORIGIN(dram3_seg);
+    _thirdHeapEnd = ORIGIN(dram3_seg) + LENGTH(dram3_seg);
+    _fourthHeapStart = ORIGIN(dram4_seg);
+    _fourthHeapEnd = ORIGIN(dram4_seg) + LENGTH(dram4_seg);
 
     /DISCARD/ :
     {

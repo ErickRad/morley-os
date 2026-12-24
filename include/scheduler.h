@@ -237,10 +237,10 @@ private:
      */
     static void wakeCoreOf(const Thread& t);
 
-    static Thread threadTable[MAX_THREADS];
+    static Thread* threadTable[MAX_THREADS]; /* nullptr = free */
     static Spinlock schedulerLock;
     static volatile u32 globalTickCount;
-    static u32 currentThreadIndex[NUM_CORES];
+    static Thread* currentThreads[NUM_CORES];
 };
 
 /**

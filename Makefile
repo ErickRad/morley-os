@@ -149,7 +149,7 @@ $(BUILD_DIR)/%.o: %.S
 	@mkdir -p $(dir $@)
 	$(AS) $(ASFLAGS) -c $< -o $@
 
-$(TARGET).elf: $(OBJS)
+$(TARGET).elf: $(OBJS) build/kernel.ld
 	@mkdir -p $(OUT_DIR)
 	$(LD) $(LDFLAGS) $(OBJS) -o $@
 

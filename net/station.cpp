@@ -527,7 +527,6 @@ const char* Station::join(const char* name, const u8* key, bool persistent) {
     if (length == 0 || length > 32) return "the network name must have 1 to 32 characters";
     const char* problem = Wifi::start();
     if (problem != nullptr) return problem;
-    if (!Ip::prepare()) return "out of memory";
     Target next = {};
     copy((u8*)next.name, (const u8*)name, length);
     if (key != nullptr) copy(next.key, key, 32);

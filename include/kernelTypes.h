@@ -39,7 +39,6 @@ typedef int64_t  s64;
 #define MAX_PATH_LEN 256
 #define MAX_FILENAME_LEN 64
 #define SHELL_LINE_MAX 256
-#define SHELL_HISTORY_MAX 16
 
 /**
  * @brief Writes 32 bits to a register.

@@ -28,7 +28,8 @@ using Log = KernelLog::Line;
 extern "C" {
     extern u8 _heapStart;
     extern u8 _heapEnd;
-    extern u8 _upperHeapStart, _upperHeapEnd, _core1StackBottom, _core1StackTop;
+    extern u8 _upperHeapStart, _upperHeapEnd, _thirdHeapStart, _thirdHeapEnd, _fourthHeapStart, _fourthHeapEnd;
+    extern u8 _core0StackBottom, _core0StackTop, _core1StackBottom, _core1StackTop;
     extern u8 _iramStart, _iramEnd, _rodataStart, _bssEnd;
 }
 
@@ -41,6 +42,7 @@ static volatile bool appCpuReady = false;
  */
 static void idleTaskCore0(void* arg) {
     (void)arg;
+    kernelHeapAdd(&_core0StackBottom, (u32)(&_core0StackTop - &_core0StackBottom)); /* only the boot used it */
     for (;;) {
         Scheduler::reapZombies();
         __asm__ volatile("waiti 0");
@@ -96,7 +98,9 @@ extern "C" void kernelBootCore0() {
     kernelHeapInit(&_heapStart, heapSize);
     kernelHeapAvoid(BluetoothController::places, 3);
     Log("memory") << "kernel " << (u32)(&_bssEnd - &_rodataStart) / 1024 << " KB data, "
-                  << (u32)(&_iramEnd - &_iramStart) / 1024 << " KB code, heap " << (heapSize + (u32)(&_upperHeapEnd - &_upperHeapStart)) / 1024 << " KB";
+                  << (u32)(&_iramEnd - &_iramStart) / 1024 << " KB code, heap "
+                  << (heapSize + (u32)(&_upperHeapEnd - &_upperHeapStart) + (u32)(&_thirdHeapEnd - &_thirdHeapStart) +
+                      (u32)(&_fourthHeapEnd - &_fourthHeapStart) + (u32)(&_core1StackTop - &_core0StackBottom)) / 1024 << " KB";
 
     Scheduler::init();
     Log("sched") << "preemptive, " << MAX_THREADS << " slots, " << SCHEDULER_DEFAULT_TIMESLICE_TICKS << " ms time slice";
@@ -126,7 +130,9 @@ extern "C" void kernelBootCore0() {
     while (!appCpuReady && ClockDriver::micros() - start < 1000000u) {
     }
     /* only now: the ROM uses the start of this memory while it starts core 1 */
+    kernelHeapAdd(&_thirdHeapStart, (u32)(&_thirdHeapEnd - &_thirdHeapStart));
     kernelHeapAdd(&_upperHeapStart, (u32)(&_upperHeapEnd - &_upperHeapStart));
+    kernelHeapAdd(&_fourthHeapStart, (u32)(&_fourthHeapEnd - &_fourthHeapStart));
     if (appCpuReady) Log("smp") << "core 1 online";
     else KernelLog::Line("smp", KernelLog::Level::Warning) << "core 1 did not start, continuing on one core";
 

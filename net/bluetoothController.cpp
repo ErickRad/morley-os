@@ -17,6 +17,7 @@
 
 #define TASK_PRIORITY   20u
 #define TASK_EXTRA      1536u /* bytes of stack for the kernel, besides what the library asks for */
+#define INTERRUPT_STACK 8192u
 #define QUEUE_BYTES     3072u
 #define QUEUE_RESERVE   1200u /* announcements of other devices may be lost, to keep room for the rest */
 #define SEND_LIMIT_MS   2000u
@@ -39,9 +40,8 @@ struct Callback {
     u32 argument;
 };
 
-extern "C" u8 _core0StackTop; /* the stack of the boot, free since the first thread */
-
 static Callback handlers[LINES];
+static u8* interruptStack;  /* the library needs more than a thread can lend */
 static u8* queue;           /* packets from the controller, each one after its length in 2 bytes */
 static u32 queueFirst, queueUsed;
 static Semaphore arrived(0, 1);
@@ -56,7 +56,7 @@ static Mutex sending;
  */
 static void runHandler(void* callback) {
     const Callback* c = (const Callback*)callback;
-    windowedCallOnStackAsm(c->function, c->argument, (u32)&_core0StackTop & ~15u);
+    windowedCallOnStackAsm(c->function, c->argument, (u32)interruptStack + INTERRUPT_STACK);
 }
 
 /**
@@ -208,7 +208,8 @@ static void* const services[] = { (void*)semaphoreCreate, (void*)release, (void*
 static void freeMemory(u32 placesTaken) {
     for (u32 i = 0; i < placesTaken; i++) kernelHeapFree((u8*)BluetoothController::places[i].start);
     kernelHeapFree(queue);
-    queue = nullptr;
+    kernelHeapFree(interruptStack);
+    queue = interruptStack = nullptr;
 }
 
 const char* BluetoothController::start() {
@@ -220,8 +221,9 @@ const char* BluetoothController::start() {
         taken++;
     }
     queue = taken == 3 ? kernelHeapAlloc(QUEUE_BYTES, 4) : nullptr;
+    interruptStack = queue != nullptr ? kernelHeapAlloc(INTERRUPT_STACK, 16) : nullptr;
     queueFirst = queueUsed = 0;
-    if (queue == nullptr) {
+    if (interruptStack == nullptr) {
         freeMemory(taken);
         return "the memory it needs is in use (remove files from /tmp, or run sync and reboot)";
     }

@@ -4,6 +4,7 @@
  * @author Érick Radmann
  */
 #include "wifi.h"
+#include "kernelHeap.h"
 #include "clockDriver.h"
 #include "hwRegs.h"
 #include "interrupts.h"
@@ -116,11 +117,15 @@ static Rate rates[] = { { 0x8, 48, { 99, 60 } }, { 0xD, 36, { 100, 80 } }, { 0x9
 static Descriptor* chainFirst;
 static Descriptor* chainLast;
 
-/** In memory that the ROM uses only while booting. */
-__attribute__((section(".dram3"))) static struct {
+/**
+ * @brief Where the MAC writes what it receives.
+ * @author Érick Radmann
+ */
+struct ReceiveMemory {
     u8 buffers[BUFFERS][BUFFER_BYTES];
     Descriptor descriptors[BUFFERS];
-} receiveMemory;
+};
+static ReceiveMemory* receiveMemory; /* in the heap from the first use of the radio */
 
 /**
  * @brief Interrupt handler of the MAC: wakes up who waits for a frame or for the end of a transmission.
@@ -138,9 +143,9 @@ static void onEvent(void*) {
  * @author Érick Radmann
  */
 static void setupReceive() {
-    Descriptor* descriptors = receiveMemory.descriptors;
+    Descriptor* descriptors = receiveMemory->descriptors;
     for (u32 i = 0; i < BUFFERS; i++) {
-        descriptors[i] = { BUFFER_BYTES, BUFFER_BYTES, 0, 0, 1, receiveMemory.buffers[i],
+        descriptors[i] = { BUFFER_BYTES, BUFFER_BYTES, 0, 0, 1, receiveMemory->buffers[i],
                            i + 1 < BUFFERS ? &descriptors[i + 1] : nullptr };
     }
     chainFirst = &descriptors[0];
@@ -209,6 +214,8 @@ static void recycle(Descriptor* d) {
 
 const char* Wifi::start() {
     if (started) return nullptr;
+    if (receiveMemory == nullptr) receiveMemory = (ReceiveMemory*)kernelHeapAlloc(sizeof(ReceiveMemory), 4);
+    if (receiveMemory == nullptr) return "out of memory";
     const char* problem = RadioModule::load();
     if (problem != nullptr) return problem;
     u32 begin = ClockDriver::micros();
