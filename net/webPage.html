@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Morley</title>
+<link rel="icon" href="data:,">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#eef1ec,#10150f);--card:light-dark(#fff,#1a2119);--ink:light-dark(#182016,#e4ebe0);--dim:light-dark(#566052,#98a593);--line:light-dark(#d2d9cd,#2e382b);--on:light-dark(#1d6b3c,#6fd394);--onInk:light-dark(#fff,#0b1a10);--bad:light-dark(#a3271b,#ff9c8f)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,sans-serif}
+main,header{max-width:60rem;margin:auto;padding:1rem}
+header{display:flex;align-items:baseline;gap:.75rem;padding-bottom:0}
+h1{font-size:1.5rem;margin:0}h2{font-size:1rem;margin:0 0 .75rem}
+#status{color:var(--dim);flex:1}#status.bad{color:var(--bad)}
+#board{display:grid;gap:1rem;grid-template-columns:repeat(auto-fit,minmax(min(100%,19rem),1fr));align-items:start}
+section,form.login{background:var(--card);border:1px solid var(--line);border-radius:.6rem;padding:1rem}
+form.login{max-width:22rem;margin:10vh auto;display:grid;gap:.75rem}
+dl{display:grid;grid-template-columns:1fr auto;gap:.4rem 1rem;margin:0}dt{color:var(--dim)}dd{margin:0;text-align:right;font-variant-numeric:tabular-nums}
+input,button{font:inherit;color:inherit;border:1px solid var(--line);border-radius:.4rem;padding:.5rem .75rem;background:var(--bg);min-height:2.75rem}
+input{width:100%}button{cursor:pointer}button[aria-pressed=true],.main{background:var(--on);color:var(--onInk);border-color:var(--on)}
+button:disabled{background:none;border-color:transparent;cursor:default}
+:focus-visible{outline:3px solid var(--on);outline-offset:2px}
+.pin{border-top:1px solid var(--line);padding:.6rem 0}.pin:first-of-type{border:0;padding-top:0}
+.row{display:flex;gap:.5rem;align-items:center;justify-content:space-between}
+.row button{min-width:4.5rem}
+summary{color:var(--dim);cursor:pointer;padding:.4rem 0}
+.wave{display:grid;grid-template-columns:1fr 1fr auto;gap:.5rem;align-items:end}label{color:var(--dim);font-size:.875rem}
+table{width:100%;border-collapse:collapse}td,th{text-align:right;padding:.25rem 0;font-variant-numeric:tabular-nums;font-weight:400}td:first-child,th:first-child{text-align:left}th{color:var(--dim)}
+[hidden]{display:none!important}
+p{margin:0;color:var(--dim)}
+</style>
+</head>
+<body>
+<header><h1>Morley</h1><span id="status" role="status"></span><button id="leave" hidden>Leave</button></header>
+<main>
+<form class="login" id="login">
+<label for="password">Password of this page (web password)</label>
+<input id="password" type="password" autocomplete="current-password" required>
+<button class="main">Enter</button>
+</form>
+<div id="board" hidden>
+<section><h2>Board</h2><dl id="facts"></dl></section>
+<section><h2>Pins</h2><div id="pins"></div></section>
+<section><h2>Analog inputs</h2><dl id="analog"></dl></section>
+<section><h2>Tasks</h2><table><thead><tr><th>Name<th>Priority<th>CPU time</thead><tbody id="tasks"></tbody></table></section>
+</div>
+</main>
+<script>
+"use strict";
+// Browsers only offer their own cryptography over https, which the board does not have.
+const text = s => new TextEncoder().encode(s), hex = b => Array.from(b, x => x.toString(16).padStart(2, "0")).join("");
+const unhex = s => Uint8Array.from(s.match(/../g), x => parseInt(x, 16));
+const primes = [];
+for (let n = 2; primes.length < 64; n++) if (primes.every(p => n % p)) primes.push(n);
+const fraction = x => (x - Math.floor(x)) * 2 ** 32 | 0;
+const K = primes.map(p => fraction(Math.cbrt(p))), START = primes.slice(0, 8).map(p => fraction(Math.sqrt(p)));
+const W = new Int32Array(64);
+function block(state, data, at) {
+  for (let i = 0; i < 16; i++) W[i] = data[at + 4 * i] << 24 | data[at + 4 * i + 1] << 16 | data[at + 4 * i + 2] << 8 | data[at + 4 * i + 3];
+  for (let i = 16; i < 64; i++) {
+    const a = W[i - 15], b = W[i - 2];
+    W[i] = W[i - 16] + W[i - 7] + ((a >>> 7 | a << 25) ^ (a >>> 18 | a << 14) ^ a >>> 3) + ((b >>> 17 | b << 15) ^ (b >>> 19 | b << 13) ^ b >>> 10);
+  }
+  let [a, b, c, d, e, f, g, h] = state;
+  for (let i = 0; i < 64; i++) {
+    const x = h + ((e >>> 6 | e << 26) ^ (e >>> 11 | e << 21) ^ (e >>> 25 | e << 7)) + (e & f ^ ~e & g) + K[i] + W[i] | 0;
+    const y = ((a >>> 2 | a << 30) ^ (a >>> 13 | a << 19) ^ (a >>> 22 | a << 10)) + (a & b ^ a & c ^ b & c) | 0;
+    h = g; g = f; f = e; e = d + x | 0; d = c; c = b; b = a; a = x + y | 0;
+  }
+  return [state[0] + a | 0, state[1] + b | 0, state[2] + c | 0, state[3] + d | 0, state[4] + e | 0, state[5] + f | 0, state[6] + g | 0, state[7] + h | 0];
+}
+// the end of a message whose first 64 bytes are already in state
+function finish(state, message) {
+  const data = new Uint8Array(message.length + 72 >> 6 << 6);
+  data.set(message); data[message.length] = 128;
+  new DataView(data.buffer).setUint32(data.length - 4, (message.length + 64) * 8);
+  for (let at = 0; at < data.length; at += 64) state = block(state, data, at);
+  const out = new Uint8Array(32), view = new DataView(out.buffer);
+  state.forEach((v, i) => view.setInt32(4 * i, v));
+  return out;
+}
+function hmac(key) {
+  const pad = x => { const p = new Uint8Array(64).fill(x); key.forEach((b, i) => p[i] ^= b); return block(START, p, 0); };
+  const inner = pad(54), outer = pad(92);
+  return message => finish(outer, finish(inner, message));
+}
+function derive(password, salt) {
+  const sign = hmac(text(password));
+  let u = sign(Uint8Array.of(...salt, 0, 0, 0, 1));
+  const key = u.slice();
+  for (let i = 1; i < 10000; i++) { u = sign(u); for (let k = 0; k < 32; k++) key[k] ^= u[k]; }
+  return key;
+}
+
+const $ = id => document.getElementById(id);
+let sign = null, session = null, number = 0, last = Promise.resolve(), timer = 0;
+const ask = (path, options) => fetch(path, { ...options, signal: AbortSignal.timeout(6000) });
+class Refused extends Error {}
+async function hello() {
+  const h = await (await ask("/api/hello")).json();
+  session = h.session; number = 0;
+  return h.salt;
+}
+async function send(method, path) {
+  for (let attempt = 0; ; attempt++) {
+    if (!session && await hello() !== sessionStorage.salt) throw new Refused("The password changed. Enter again.");
+    const head = `${session} ${++number} `;
+    const answer = await ask(path, { method, headers: { "X-Morley": head + hex(sign(text(`${head}${method} ${path}`))) } });
+    const body = await answer.json();
+    if (answer.ok) return body;
+    if (answer.status !== 401) throw new Error(body.error);
+    session = null; // the board restarted, or gave the session to another browser
+    if (attempt) throw new Refused("Wrong password.");
+  }
+}
+// one at a time: the board refuses a number lower than the last one
+const call = (method, path) => last = last.catch(() => {}).then(() => send(method, path));
+
+function say(message, isBad) { $("status").textContent = message; $("status").className = isBad ? "bad" : ""; }
+function show(isIn) { $("login").hidden = isIn; $("board").hidden = $("leave").hidden = !isIn; if (!isIn) $("password").focus(); }
+function leave(message = "") { clearTimeout(timer); sign = session = null; sessionStorage.clear(); show(false); say(message, !!message); }
+function make(tag, content, properties) { const e = Object.assign(document.createElement(tag), properties); e.append(...[].concat(content)); return e; }
+function pairs(id, list) { $(id).replaceChildren(...list.flatMap(([name, value]) => [make("dt", name), make("dd", value)])); }
+function time(s) { const d = Math.floor(s / 86400), p = n => String(Math.floor(n)).padStart(2, "0"); return `${d ? d + " d " : ""}${p(s / 3600 % 24)}:${p(s / 60 % 60)}:${p(s % 60)}`; }
+
+async function act(path) {
+  try { await call("POST", path); await refresh(); } catch (e) { failed(e); }
+}
+function pinRow(pin) {
+  const row = make("div", [], { className: "pin", id: "pin" + pin.pin }), value = make("button", "", { type: "button" });
+  value.onclick = () => act(`/api/pin?n=${pin.pin}&v=${value.ariaPressed === "true" ? 0 : 1}`);
+  value.setAttribute("aria-label", `GPIO ${pin.pin}`);
+  row.append(make("div", [make("span", `GPIO ${pin.pin}`), value], { className: "row" }));
+  if (!pin.output) { value.disabled = true; return row; }
+  const hz = make("input", [], { type: "number", min: 1, max: 312500, value: 1000, required: true });
+  const on = make("input", [], { type: "number", min: 0, max: 100, step: .1, value: 50, required: true });
+  const form = make("form", [make("label", ["Hz", hz]), make("label", ["% on", on]), make("button", "Start")], { className: "wave" });
+  form.onsubmit = e => { e.preventDefault(); act(`/api/pwm?n=${pin.pin}&hz=${Math.round(hz.value)}&on=${Math.round(on.value * 10)}`); };
+  row.append(make("details", [make("summary", "Square wave (PWM)"), form]));
+  return row;
+}
+function draw(s) {
+  pairs("facts", [["On for", time(s.uptime)], ["Free memory", `${Math.round(s.free / 1024)} of ${Math.round((s.free + s.used) / 1024)} KB`],
+    ["Wi-Fi signal", `${s.signal} dBm`], ["Bluetooth", s.bluetooth ? "on" : "off"],
+    ["Chip temperature", s.temperature === null ? "no sensor" : `about ${s.temperature} °C`], ["Version", s.version]]);
+  if (!s.pins.length) $("pins").replaceChildren(make("p", "None allowed. On the board: web pins 2,4"));
+  else if ($("pins").childElementCount !== s.pins.length || s.pins.some(p => !$("pin" + p.pin))) $("pins").replaceChildren(...s.pins.map(pinRow));
+  for (const p of s.pins) {
+    const b = $("pin" + p.pin).querySelector("button");
+    b.ariaPressed = String(!!p.value); b.textContent = p.value ? "On" : "Off";
+  }
+  pairs("analog", s.analog.map(a => [`GPIO ${a.pin}`, `${(a.millivolts / 1000).toFixed(2)} V${a.raw === 4095 ? " or more" : ""}`]));
+  $("tasks").replaceChildren(...s.tasks.map(t => make("tr", [make("td", t.name), make("td", String(t.priority)), make("td", `${(t.milliseconds / 1000).toFixed(1)} s`)])));
+}
+function failed(e) {
+  if (e instanceof Refused) leave(e.message);
+  else say(["TypeError", "TimeoutError"].includes(e.name) ? "The board does not answer. Trying again." : e.message, true);
+}
+async function refresh() { const s = await call("GET", "/api/state"); if (sign) { draw(s); show(true); say("Connected"); } }
+async function watch() {
+  clearTimeout(timer);
+  if (!document.hidden) try { await refresh(); } catch (e) { failed(e); }
+  if (sign) timer = setTimeout(watch, 2000);
+}
+$("login").onsubmit = async e => {
+  e.preventDefault();
+  say("Checking");
+  try {
+    const salt = await hello(), key = derive($("password").value, unhex(salt));
+    sessionStorage.salt = salt; sessionStorage.secret = hex(key);
+    sign = hmac(key); $("password").value = "";
+    watch();
+  } catch (e) { failed(e); }
+};
+$("leave").onclick = () => leave();
+if (sessionStorage.secret) { sign = hmac(unhex(sessionStorage.secret)); say("Connecting"); watch(); } else show(false);
+</script>
+</body>
+</html>

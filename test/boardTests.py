@@ -48,6 +48,9 @@ CHECKS = [
     ("bluetooth on", re.compile("announced as")), ("bluetooth status", re.compile("^on, waiting")),
     ("ps | grep -c net", re.compile("^[1-9]")), ("bluetooth off && bluetooth status", "off"),
     ("selftest && echo fine", re.compile("fine$")), ("run spin; pkill spin; pgrep spin || echo none", re.compile("none$")),
+    # web page, without changing how it is set up
+    ("web status", re.compile("(?s)^(on|off).*\npins allowed: ")), ("web pins 4,99", re.compile("^web: ")), ("web pins 4,", re.compile("^web: ")),
+    ("web now", re.compile("usage")), ("su morley; web off; exit", re.compile("only root")),
     # hardware, without anything connected
     ("lshw", re.compile("Chip: +ESP32")), ("adc 34", re.compile(r"^GPIO34 +\d+ +\d+ mV")), ("adc 5", re.compile("analog pins")),
     ("pwm 4 1000 100; sleep 1; gpio 4", "1"), ("pwm 4 1000 0; sleep 1; gpio 4", "0"), ("pwm 4 off; pwm", ""), ("pwm 34 50 5", re.compile("input only")),

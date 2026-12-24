@@ -10,17 +10,24 @@ not touched). Needs g++, iproute2, ping, dnsmasq, ssh and Python's cryptography 
 @author Érick Radmann
 """
 import hashlib
+import hmac
+import http.client
+import json
 import os
 import random
 import re
+import shutil
 import signal
 import socket
+import ssl
 import struct
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+
+from cryptography import x509
 
 from fakeAp import BSSID, EVERYONE, FakeAp, rsn
 
@@ -563,6 +570,276 @@ def scenario_ssh(folder):
             pass
     p = ssh("saves")
     assert p.communicate(timeout=30)[0] == b"1", "the flash must be written once per boot"
+
+
+class Page:
+    """Client of the web page's API.
+
+    @author Érick Radmann
+    """
+
+    def __init__(self, address, password):
+        """Asks for a session.
+
+        @param address address of the board
+        @param password password of the page
+        @author Érick Radmann
+        """
+        self.address, self.number = address, 0
+        self.context = ssl.create_default_context()
+        self.context.check_hostname = False
+        self.context.verify_mode = ssl.CERT_NONE  # the scenario checks the certificate
+        hello = self.request("GET", "/api/hello")[1]
+        self.session = hello["session"]
+        self.key = hashlib.pbkdf2_hmac("sha256", password, bytes.fromhex(hello["salt"]), 10000)
+
+    def raw(self, data, port=443, secure=True, seconds=10):
+        """Sends bytes and reads until the board closes.
+
+        @param data bytes
+        @param port port
+        @param secure False to send them without encryption
+        @param seconds time limit
+        @return answer
+        @author Érick Radmann
+        """
+        with socket.create_connection((self.address, port), timeout=seconds) as c:
+            answer = b""
+            try:
+                c = self.context.wrap_socket(c) if secure else c
+                c.sendall(data)
+                socket.socket.shutdown(c, socket.SHUT_WR)  # or the board would wait for another request
+                while piece := c.recv(65536):
+                    answer += piece
+            except (ConnectionError, ssl.SSLError):
+                pass
+            c.close()
+            return answer
+
+    def request(self, method, path, head=None, connection=None):
+        """Makes a request.
+
+        @param method GET or POST
+        @param path path
+        @param head value of X-Morley
+        @param connection open connection to use, or None for a new one
+        @return status and JSON
+        @author Érick Radmann
+        """
+        c = connection or http.client.HTTPSConnection(self.address, context=self.context, timeout=10)
+        c.request(method, path, headers={} if head is None else {"X-Morley": head})
+        answer = c.getresponse()
+        status, body = answer.status, json.loads(answer.read())
+        if connection is None:
+            c.close()
+        return status, body
+
+    def signature(self, method, path):
+        """Signs the next request.
+
+        @param method GET or POST
+        @param path path
+        @return value of the header
+        @author Érick Radmann
+        """
+        self.number += 1
+        head = f"{self.session} {self.number} "
+        return head + hmac.new(self.key, (head + method + " " + path).encode(), "sha256").hexdigest()
+
+    def call(self, method, path, connection=None):
+        """Makes a signed request.
+
+        @param method GET or POST
+        @param path path
+        @param connection as in request
+        @return status and JSON
+        @author Érick Radmann
+        """
+        return self.request(method, path, self.signature(method, path), connection)
+
+
+def scenario_web(folder):
+    """Web page: encryption, password, repeated and changed requests, pins, broken requests, and SSH's port at the same time."""
+    password = "senha comprida é boa".encode()
+    b = Board(folder, app="web", keys=password).online()
+    p = Page(b.address, password)
+    c = http.client.HTTPSConnection(b.address, context=p.context, timeout=10)
+    c.request("GET", "/")
+    answer = c.getresponse()
+    with open(f"{HERE}/../../net/webPage.html", "rb") as f:
+        assert answer.read() == f.read() and "frame-ancestors 'none'" in answer.headers["Content-Security-Policy"]
+    first = c.sock
+    for _ in range(5):
+        assert p.call("GET", "/api/state", c)[0] == 200
+    assert c.sock is first, "the connection must stay open between requests"
+    c.close()
+    answer = p.raw(b"GET / HTTP/1.1\r\n\r\n", port=80, secure=False)
+    assert answer.startswith(b"HTTP/1.1 307 ") and f"Location: https://{b.address}/\r\n".encode() in answer, answer
+
+    # the certificate: it checks itself, belongs to the address, and does not change
+    pem = ssl.get_server_certificate((b.address, 443))
+    assert pem == ssl.get_server_certificate((b.address, 443))
+    certificate = x509.load_pem_x509_certificate(pem.encode())
+    certificate.verify_directly_issued_by(certificate)
+    names = certificate.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+    assert [str(a) for a in names.get_values_for_type(x509.IPAddress)] == [b.address]
+    trusting = ssl.create_default_context(cadata=pem)  # also checks the address
+    with trusting.wrap_socket(socket.create_connection((b.address, 443), timeout=10), server_hostname=b.address) as s:
+        assert s.version() == "TLSv1.3" and s.cipher()[0] == "TLS_CHACHA20_POLY1305_SHA256"
+    try:
+        ssl.create_default_context().wrap_socket(socket.create_connection((b.address, 443), timeout=10), server_hostname=b.address)
+        raise AssertionError("a client that does not trust the certificate must leave")
+    except ssl.SSLCertVerificationError:
+        pass
+    old = ssl.create_default_context(cadata=pem)
+    old.maximum_version = ssl.TLSVersion.TLSv1_2
+    try:
+        old.wrap_socket(socket.create_connection((b.address, 443), timeout=10), server_hostname=b.address)
+        raise AssertionError("TLS 1.2 must be refused")
+    except ssl.SSLError as e:
+        assert "PROTOCOL_VERSION" in str(e).upper(), e
+
+    status, state = p.call("GET", "/api/state")
+    assert status == 200 and [x["pin"] for x in state["pins"]] == [4, 34] and [x["name"] for x in state["tasks"]] == ["one"], state
+    assert [x["pin"] for x in state["analog"]] == [34, 35, 36, 38, 39] and state["temperature"] is None, state
+
+    # what is allowed
+    assert p.call("POST", "/api/pin?n=4&v=1")[0] == 200 and p.call("GET", "/api/state")[1]["pins"][0]["value"] == 1
+    assert p.call("POST", "/api/pwm?n=4&hz=50&on=75") == (200, {})
+    assert p.call("POST", "/api/pwm?n=4&hz=7&on=75") == (409, {"error": "no channel"})
+    b.expect("wave 4 50 75")
+    before = len(b.output)
+    for path in ("pin?n=5&v=1", "pin?n=34&v=1", "pin?n=36&v=1", "pin?n=40&v=1", "pwm?n=5&hz=50&on=1"):
+        assert p.call("POST", "/api/" + path)[0] == 403, path
+    for path in ("pin?n=4&v=2", "pin?n=4", "pin?n=&v=1", "pin?n=4294967300&v=1", "pin?n=4&v=1x", "pwm?n=4&hz=0&on=1", "pwm?n=4&hz=50&on=1001"):
+        assert p.call("POST", "/api/" + path)[0] == 400, path
+    assert p.call("GET", "/api/pin?n=4&v=1")[0] == 404 and p.call("POST", "/api/other")[0] == 400
+
+    # who does not know the password, repeats a request, or changes it
+    line = p.signature("POST", "/api/pin?n=4&v=0")
+    assert p.request("POST", "/api/pin?n=4&v=1", line)[0] == 401
+    assert p.request("GET", "/api/pin?n=4&v=0", line)[0] == 401
+    assert "pin 4" not in b.output[before:]
+    assert p.request("POST", "/api/pin?n=4&v=0", line)[0] == 200
+    assert p.request("POST", "/api/pin?n=4&v=0", line)[0] == 401
+    p.number -= 2
+    assert p.call("GET", "/api/state")[0] == 401
+    p.number += 5
+    for head in (None, "", "0" * 32 + " 1 " + "0" * 64, line.replace(" ", "  ", 1), line[:-2], line + "0", "a" * 3000):
+        assert p.request("GET", "/api/state", head)[0] == 401, head
+    wrong = Page(b.address, b"another password")
+    assert wrong.call("GET", "/api/state")[0] == 401
+    for _ in range(20):
+        wrong.request("GET", "/api/hello")
+    assert p.call("GET", "/api/state")[0] == 200, "strangers must not push out who knows the password"
+
+    # broken requests
+    r = random.Random(1)
+    good = f"GET /api/state HTTP/1.1\r\nX-Morley: {line}\r\n\r\n".encode()
+    broken = [b"\0" * 9000, b"A" * 9000, b"\n", b"\n\n", b"GET /\n\n", b"POST / HTTP/1.1\r\n\r\n", b"GET " + b"/" * 191 + b"\n\n", b"x: y\r\n" * 2000]
+    for _ in range(150):
+        data = bytearray(good)
+        for _ in range(r.randrange(1, 8)):
+            data[r.randrange(len(data))] = r.choice(b"\0\r\n :\xff0aX")
+        broken.append(bytes(data) + b"\r\nConnection: close\r\n\r\n")
+    for data in broken:
+        p.raw(data + b"\r\n", *((80, False) if r.randrange(4) == 0 else (443, True)))
+    # what comes after a body is not a request
+    for head in (b"Content-Length: 5", b"Transfer-Encoding: chunked"):
+        assert p.raw(b"POST /api/x HTTP/1.1\r\n" + head + b"\r\n\r\nGET / HTTP/1.1\r\n\r\n").count(b"HTTP/1.1 ") == 1
+
+    # broken encryption: changed first messages, changed records, and messages out of place
+    incoming, outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
+    try:
+        p.context.wrap_bio(incoming, outgoing).do_handshake()
+    except ssl.SSLWantReadError:
+        pass
+    hello = outgoing.read()
+    body = hello[5:]
+    attacks = [hello[:n] + b"\0" * 200 for n in range(5, 100, 9)] + [b"\x16\3\1\0\0", b"\x16\3\1\xff\xff" + b"a" * 9000, b"\x17\3\3\0\x20" + b"a" * 32,
+               b"\x16\3\1\0\4\1\0\xff\xff" + b"\x16\3\1\1\0" * 60, hello + b"\x17\3\3\0\x40" + b"a" * 64, hello + hello,
+               hello + b"\x14\3\3\0\1\1" * 500, hello + b"\x15\3\3\0\2\2\x30"]
+    for _ in range(300):
+        data = bytearray(hello)
+        for _ in range(r.randrange(1, 6)):
+            data[r.randrange(5, len(data))] = r.choice((0, 1, 255, r.randrange(256)))
+        attacks.append(bytes(data))
+    for data in attacks:
+        with socket.create_connection((b.address, 443), timeout=10) as s:
+            try:
+                s.sendall(data)
+                s.shutdown(socket.SHUT_WR)
+                while s.recv(4096):
+                    pass
+            except ConnectionError:
+                pass
+    zero = body.index(bytes.fromhex("001d0020")) + 4  # a key that would make the secret known
+    with socket.create_connection((b.address, 443), timeout=10) as s:
+        s.sendall(hello[:5] + body[:zero] + b"\0" * 32 + body[zero + 32:])
+        assert s.recv(100) == b"\x15\3\3\0\2\2\x2f"
+    # the first message in pieces is valid
+    with socket.create_connection((b.address, 443), timeout=10) as s:
+        s.sendall(b"".join(b"\x16\3\1" + struct.pack(">H", len(body[n:n + 60])) + body[n:n + 60] for n in range(0, len(body), 60)))
+        assert s.recv(5)[:3] == b"\x16\3\3"
+    # one bit changed on the way ends the connection without an answer
+    inside, outside = ssl.MemoryBIO(), ssl.MemoryBIO()
+    tls = p.context.wrap_bio(inside, outside)
+    with socket.create_connection((b.address, 443), timeout=10) as s:
+        while True:
+            try:
+                tls.do_handshake()
+                break
+            except ssl.SSLWantReadError:
+                s.sendall(outside.read())
+                inside.write(s.recv(4096))
+        tls.write(b"GET / HTTP/1.1\r\n\r\n")
+        data = bytearray(outside.read())
+        data[-20] ^= 1
+        s.sendall(data)
+        answer = b""
+        while piece := s.recv(4096):
+            answer += piece
+        assert len(answer) < 60, answer
+    # a connection without a request, as browsers open, and one that never ends its request
+    for data, limit in ((b"", 6), (hello, 6)):
+        idle = socket.create_connection((b.address, 443))
+        idle.sendall(data)
+        start = time.monotonic()
+        assert p.call("GET", "/api/state")[0] == 200
+        assert time.monotonic() - start < limit, time.monotonic() - start
+        idle.close()
+    # a page that stays open gives its place at once
+    c = http.client.HTTPSConnection(b.address, context=p.context, timeout=10)
+    assert p.call("GET", "/api/state", c)[0] == 200
+    start = time.monotonic()
+    assert p.call("GET", "/api/state")[0] == 200
+    assert time.monotonic() - start < 1, time.monotonic() - start
+    c.close()
+    # both ports together
+    sender = threading.Thread(target=b.echo, args=(200000,))
+    sender.start()
+    while sender.is_alive():
+        assert p.call("GET", "/api/state")[0] == 200
+    sender.join()
+    b.echo(1000)
+    assert b.process.poll() is None
+
+
+def scenario_page_script(folder):
+    """The cryptography written for the page gives the same as Python's; needs node."""
+    if shutil.which("node") is None:
+        return print("skipped: no node")
+    with open(f"{HERE}/../../net/webPage.html") as f:
+        script = f.read().split("<script>")[1].split("const $ =")[0]
+    cases = [(os.urandom(r % 65).hex(), os.urandom(r * 7 % 200).hex()) for r in range(1, 130)]
+    script += f"""
+        const derived = ["12345678", "é".repeat(32)].map(p => hex(derive(p, unhex("00112233445566778899aabbccddeeff"))));
+        console.log(JSON.stringify([derived, {json.dumps(cases)}.map(([k, m]) => hex(hmac(unhex(k + "00"))(m ? unhex(m) : new Uint8Array())))]));"""
+    derived, signed = json.loads(subprocess.run(["node", "-e", script], capture_output=True, check=True).stdout)
+    salt = bytes.fromhex("00112233445566778899aabbccddeeff")
+    assert derived == [hashlib.pbkdf2_hmac("sha256", p.encode(), salt, 10000).hex() for p in ("12345678", "é" * 32)]
+    # HMAC pads short keys with zeros, so the zero added for unhex changes nothing (keys of 64 bytes ignore it in the page)
+    assert signed == [hmac.new(bytes.fromhex(k), bytes.fromhex(m), "sha256").hexdigest() for k, m in cases]
 
 
 def main():

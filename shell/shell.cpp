@@ -1472,6 +1472,8 @@ static void protectSecrets() {
     if (wifi != nullptr) wifi->mode = 0600;
     VfsNode* shadow = Vfs::resolvePath(Vfs::getRoot(), "/etc/shadow");
     if (shadow != nullptr) shadow->mode = 0600;
+    VfsNode* web = Vfs::resolvePath(Vfs::getRoot(), "/etc/web");
+    if (web != nullptr) web->mode = 0600;
     for (VfsNode* n = Vfs::resolvePath(Vfs::getRoot(), "/etc/ssh")->firstChild; n != nullptr; n = n->nextSibling) n->mode = 0600;
 }
 
@@ -1746,6 +1748,7 @@ const Command commands[] = {
     GROUP("NETWORK"),
     { "wifi",     cmdWifi,     1, false, "wifi <scan|join NAME|leave|status>", "list, join or leave Wi-Fi networks" },
     { "bluetooth", cmdBluetooth, 1, false, "bluetooth <on|off|status|scan>", "SSH over Bluetooth, and devices around" },
+    { "web",      cmdWeb,      1, false, "web <on|off|status|password|pins LIST>", "page to see and control the board" },
     { "ping",     cmdPing,     1, false, "ping [-c count] <host>",      "test the way to a machine" },
     { "traceroute", cmdTraceroute, 1, false, "traceroute <host>",       "routers on the way to a machine" },
     { "host",     cmdHost,     1, false, "host <name>",                 "address of a name" },
@@ -2284,6 +2287,7 @@ void Shell::runLoop(void*) {
     KernelLog::endBoot();
     protectSecrets();
     joinSaved();
+    startSavedWeb();
     loggedOut = Accounts::hasPassword(Vfs::ROOT);
     interact();
 }

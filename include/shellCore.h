@@ -120,6 +120,29 @@ bool isVisible(const VfsNode* node);
  */
 bool readSecret(const char* prompt, char* text, u32 capacity);
 
+#define PASSWORD_MIN 8u
+#define PASSWORD_MAX 64u
+
+/**
+ * @brief Asks for a new password, twice.
+ * @param cmd command name, used in the error message
+ * @param password receives the text; erase it after use
+ * @return false if they are different, too short, or on Ctrl+C (the error was already shown)
+ * @author Érick Radmann
+ */
+bool readNewPassword(const char* cmd, char password[PASSWORD_MAX + 1]);
+
+/**
+ * @brief Reads bytes written in hexadecimal.
+ * @param text digits
+ * @param length characters available
+ * @param bytes receives them
+ * @param count bytes wanted
+ * @return false if there are not enough digits
+ * @author Érick Radmann
+ */
+bool readHex(const u8* text, u32 length, u8* bytes, u32 count);
+
 /**
  * @brief Removes the leading options, such as -r or -la, from the arguments.
  * @param argc number of arguments; updated

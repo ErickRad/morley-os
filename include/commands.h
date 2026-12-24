@@ -71,6 +71,7 @@ void cmdNetstat(u32 argc, char* argv[]);
 void cmdWget(u32 argc, char* argv[]);
 void cmdNc(u32 argc, char* argv[]);
 void cmdBluetooth(u32 argc, char* argv[]);
+void cmdWeb(u32 argc, char* argv[]);
 
 /**
  * @brief Contents of /bin/command.
@@ -85,3 +86,9 @@ void readBin(u32 index);
  * @author Érick Radmann
  */
 void setClock(u32 seconds);
+
+/**
+ * @brief Turns the web page on at boot, if it was on.
+ * @author Érick Radmann
+ */
+void startSavedWeb();

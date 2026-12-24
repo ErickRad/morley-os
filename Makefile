@@ -58,6 +58,7 @@ SRCS_C_CXX := \
     kernel/demoTasks.cpp \
     fs/persist.cpp \
     crypto/sha256.cpp \
+    crypto/p256.cpp \
     crypto/random.cpp \
     crypto/crc32.cpp \
     crypto/sha1.cpp \
@@ -73,6 +74,8 @@ SRCS_C_CXX := \
     net/station.cpp \
     net/ip.cpp \
     net/dns.cpp \
+    net/tls.cpp \
+    net/web.cpp \
     fs/vfs.cpp \
     shell/shell.cpp \
     shell/textCommands.cpp \
@@ -80,7 +83,8 @@ SRCS_C_CXX := \
     shell/hardwareCommands.cpp \
     shell/networkCommands.cpp \
     shell/selfTest.cpp \
-    shell/accounts.cpp
+    shell/accounts.cpp \
+    shell/webCommand.cpp
 
 SRCS_C := \
     third_party/monocypher/monocypher.c \
@@ -134,8 +138,10 @@ checktoolchain:
 # code that reads data from outside: an overrun of a buffer in the stack stops the kernel instead of taking it over
 $(BUILD_DIR)/net/%.o $(BUILD_DIR)/shell/%.o: CXXFLAGS += -fstack-protector-strong
 
+$(BUILD_DIR)/net/web.o: net/webPage.html
+
 # the inference loops and the encryption of every packet are worth the extra code size
-$(BUILD_DIR)/ai/%.o $(BUILD_DIR)/crypto/aes.o: CXXFLAGS += -O2
+$(BUILD_DIR)/ai/%.o $(BUILD_DIR)/crypto/aes.o $(BUILD_DIR)/crypto/p256.o: CXXFLAGS += -O2
 
 $(BUILD_DIR)/%.o: %.cpp
 	@mkdir -p $(dir $@)
@@ -174,13 +180,15 @@ $(TARGET)_esp.bin: $(OUT_DIR)/kernelRam.elf
 		-o $@ \
 		$<
 
-# on the PC: LED patterns, I2C against a simulated device, heap, Bluetooth protocols, and network code against a software access point
+# on the PC: LED patterns, I2C against a simulated device, heap, Bluetooth protocols, P-256 signatures, and network code against a software access point
 test:
 	@mkdir -p $(OUT_DIR)
 	g++ -std=c++17 -w -fpermissive -Iinclude test/ledTest.cpp -o $(OUT_DIR)/ledTest && $(OUT_DIR)/ledTest
 	g++ -std=c++17 -w -fpermissive -Iinclude test/i2cTest.cpp -o $(OUT_DIR)/i2cTest && $(OUT_DIR)/i2cTest
 	g++ -std=c++17 -w -fpermissive -Iinclude -include test/net/host.h test/heapTest.cpp kernel/kernelHeap.cpp -o $(OUT_DIR)/heapTest && $(OUT_DIR)/heapTest
 	g++ -std=c++17 -w -fpermissive -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -Iinclude -include vector -include test/net/host.h test/bluetoothTest.cpp -o $(OUT_DIR)/bluetoothTest && $(OUT_DIR)/bluetoothTest
+	gcc -O2 -c third_party/monocypher/monocypher.c -o $(OUT_DIR)/monocypher.o
+	g++ -std=c++17 -w -fpermissive -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -Iinclude -Ithird_party/monocypher -include test/net/host.h test/p256Test.cpp $(OUT_DIR)/monocypher.o -o $(OUT_DIR)/p256Test && $(OUT_DIR)/p256Test
 	test/net/netTests.py
 
 # on the board, through the serial port; creates and removes files only in /tmp

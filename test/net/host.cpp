@@ -2,8 +2,8 @@
  * @file host.cpp
  * @brief Runs Morley's network code on the PC, with a socket in place of the radio.
  *
- * usage: host SOCKET NAME PASSWORD echo|ssh|client [persistent]
- * The client app runs the lines of its input, see runClient.
+ * usage: host SOCKET NAME PASSWORD echo|ssh|client|web [persistent]
+ * The client app runs the lines of its input, see runClient. The web app also echoes on port 22.
  * Each message on the socket is a channel byte followed by an 802.11 frame.
  * @author Érick Radmann
  */
@@ -40,7 +40,10 @@ struct Radio {
     static void wake() asm("_ZN4Wifi4wakeEv");
 };
 
+#include "bluetooth.h"
 #include "dns.h"
+#include "gpioDriver.h"
+#include "hardware.h"
 #include "ip.h"
 #include "kernelHeap.h"
 #include "monocypher.h"
@@ -51,6 +54,7 @@ struct Radio {
 #include "station.h"
 #include "uartDriver.h"
 #include "vfs.h"
+#include "web.h"
 
 static int radio;
 static u32 channel;
@@ -269,6 +273,32 @@ static void runClient(const char* line) {
     }
 }
 
+static u32 levels; /* outputs that are on */
+bool GpioDriver::isOutputCapable(u32 pin) { return pin < 34; }
+void GpioDriver::write(u32 pin, bool high) {
+    levels = high ? levels | 1u << pin : levels & ~(1u << pin);
+    printf("pin %u = %u\n", pin, high);
+}
+bool GpioDriver::read(u32 pin) { return pin < 32 && (levels >> pin & 1) != 0; }
+bool readAnalogPin(u32 pin, u32* raw, u32* millivolts) {
+    *raw = pin * 10;
+    *millivolts = pin * 20;
+    return pin != 37;
+}
+s32 chipTemperature() { return -1; }
+const char* setPwm(u32 pin, u32 hertz, u32 permille) {
+    printf("wave %u %u %u\n", pin, hertz, permille);
+    return hertz == 7 ? "no channel" : nullptr;
+}
+Bluetooth::Status Bluetooth::status() { return {}; }
+u32 kernelHeapFreeBytes() { return 1000; }
+u32 kernelHeapUsedBytes() { return 24; }
+bool Scheduler::snapshotThread(u32 slot, Thread* t) {
+    *t = {};
+    t->name = "one";
+    return slot == 3;
+}
+
 static Connection* served; /* client being served */
 
 /**
@@ -293,6 +323,15 @@ int main(int argc, char** argv) {
         u8 text[256];
         u32 n = (u32)fread(text, 1, sizeof(text), stdin);
         Vfs::writeFile(Vfs::createFile(etc, "authorized_keys"), text, n, false);
+    }
+    if (strcmp(argv[4], "web") == 0) { /* the input is the password; pins 4 and 34 are allowed */
+        char password[65] = {};
+        (void)!fread(password, 1, sizeof(password) - 1, stdin);
+        Web::Config config = { {}, {}, {}, { 1u << 4, 1u << 2 } };
+        for (u32 i = 0; i < Web::SALT_BYTES; i++) config.salt[i] = (u8)(i * 17);
+        Web::deriveKey(password, config.salt, config.key);
+        for (u32 i = 0; i < sizeof(config.secret); i++) config.secret[i] = (u8)(i + 1);
+        Web::start(config);
     }
     static char script[8192];
     bool client = strcmp(argv[4], "client") == 0;

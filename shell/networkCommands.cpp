@@ -11,6 +11,7 @@
 #include "ip.h"
 #include "kernelHeap.h"
 #include "shellCore.h"
+#include "web.h"
 #include "station.h"
 
 #define PING_BYTES     56u
@@ -342,12 +343,13 @@ void cmdNetstat(u32, char*[]) {
     Ip::Status s = Ip::status();
     if (s.address == 0) return;
     outLine("LISTEN     22          (ssh)");
+    if (Web::isOn()) outLine("LISTEN     443         (web)\nLISTEN     80          (sends to 443)");
     Ip::Peer peer;
     for (u32 i = 0; Ip::connection(i, &peer); i++) {
         if (!peer.isOpen) continue;
         out("CONNECTED  ");
         outU32(peer.ownPort);
-        out(peer.ownPort < 100 ? "          " : "       ");
+        out(peer.ownPort < 100 ? "          " : peer.ownPort < 1000 ? "         " : "       ");
         outAddress(peer.address);
         outField(":", peer.port, "");
     }

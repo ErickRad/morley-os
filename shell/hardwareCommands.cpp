@@ -8,8 +8,10 @@
 #include "commands.h"
 #include "flashDriver.h"
 #include "gpioDriver.h"
+#include "hardware.h"
 #include "hwRegs.h"
 #include "i2cDriver.h"
+#include "mutex.h"
 #include "shellCore.h"
 
 /**
@@ -22,6 +24,8 @@ static void waitMicros(u32 us) {
     while (ClockDriver::micros() - start < us) {
     }
 }
+
+static Mutex hardware; /* the web page and a command may measure at the same time */
 
 /* --------------------------------------------------------- analog inputs */
 
@@ -94,6 +98,17 @@ static u32 toMillivolts(u32 raw) {
     return (reference * 196602u / 4096 * raw >> 16) + 142;
 }
 
+bool readAnalogPin(u32 pin, u32* raw, u32* millivolts) {
+    for (u32 channel = 0; channel < 8; channel++) {
+        if (analogPads[channel].pin != pin || pin == 37 || pin == 38) continue;
+        MutexGuard guard(hardware);
+        *raw = readAnalog(channel);
+        *millivolts = *raw == 0 ? 0 : toMillivolts(*raw);
+        return true;
+    }
+    return false;
+}
+
 /**
  * @brief adc command: voltage of one analog pin, or of all of them.
  * @param argc number of arguments, counting the command name
@@ -104,15 +119,14 @@ void cmdAdc(u32 argc, char* argv[]) {
     u32 wanted = 0;
     if (argc > 1 && !parseU32(argv[1], &wanted)) return fail("adc", "analog pins: 32 to 36 and 39");
     bool found = false;
-    for (u32 channel = 0; channel < 8; channel++) {
-        u32 pin = analogPads[channel].pin;
-        if (pin == 37 || pin == 38 || (argc > 1 && pin != wanted)) continue;
+    for (const AnalogPad& pad : analogPads) {
+        u32 raw, millivolts;
+        if ((argc > 1 && pad.pin != wanted) || !readAnalogPin(pad.pin, &raw, &millivolts)) continue;
         found = true;
-        u32 raw = readAnalog(channel);
         out("GPIO");
-        outU32(pin);
+        outU32(pad.pin);
         outAligned(raw, 7);
-        outAligned(raw == 0 ? 0 : toMillivolts(raw), 7);
+        outAligned(millivolts, 7);
         outLine(raw == 4095 ? " mV or more" : " mV");
     }
     if (!found) fail("adc", "analog pins: 32 to 36 and 39");
@@ -146,6 +160,37 @@ static u32 pwmChannel(u32 pin) {
     return signal < PWM_CHANNELS ? signal : PWM_CHANNELS;
 }
 
+const char* setPwm(u32 pin, u32 hertz, u32 permille) {
+    MutexGuard guard(hardware);
+    u32 channel = pwmChannel(pin);
+    if (channel == PWM_CHANNELS) {
+        bool busy[PWM_CHANNELS + 1] = {};
+        for (u32 other = 0; other < 34; other++) {
+            if (GpioDriver::isOutputCapable(other)) busy[pwmChannel(other)] = true;
+        }
+        for (channel = 0; channel < PWM_CHANNELS && busy[channel]; channel++) {
+        }
+        if (channel == PWM_CHANNELS) return "4 pins at most; turn one off first";
+    }
+    if ((readReg32(DPORT_PERIP_CLK_EN_REG) & DPORT_LEDC_BIT) == 0) {
+        setRegBits(DPORT_PERIP_CLK_EN_REG, DPORT_LEDC_BIT);
+        clearRegBits(DPORT_PERIP_RST_EN_REG, DPORT_LEDC_BIT);
+    }
+    /* the finest resolution whose divider (with 8 fraction bits) still fits */
+    u32 bits = 20;
+    while ((APB_CLK_FREQ_HZ >> (bits - 8)) / hertz < 256) bits--;
+    u32 timer = (APB_CLK_FREQ_HZ >> (bits - 8)) / hertz << 5 | bits | PWM_TIMER_APB_BIT;
+    writeReg32(PWM_TIMER_REG(channel), timer | PWM_TIMER_RESET_BIT);
+    writeReg32(PWM_TIMER_REG(channel), timer);
+    writeReg32(PWM_HPOINT_REG(channel), 0);
+    writeReg32(PWM_DUTY_REG(channel), ((1u << bits) * permille / 1000) << 4);
+    writeReg32(PWM_CONF0_REG(channel), channel | PWM_OUTPUT_ON_BIT);
+    writeReg32(PWM_CONF1_REG(channel), PWM_DUTY_START_BIT | PWM_DUTY_INCREASE_BIT | 1u << 20 | 1u << 10);
+    if (pwmChannel(pin) != channel) GpioDriver::write(pin, false); /* makes it an output */
+    writeReg32(GPIO_FUNC_OUT_SEL_CFG_REG(pin), (PWM_SIGNAL + channel) | PWM_ENABLE_FROM_GPIO);
+    return nullptr;
+}
+
 /**
  * @brief pwm command: square wave on a pin, for LED brightness, buzzers and servos.
  * @param argc number of arguments, counting the command name
@@ -175,32 +220,8 @@ void cmdPwm(u32 argc, char* argv[]) {
     }
     if (!valid) return fail("usage", "pwm <pin> <1-312500 Hz> <0-100 %>, or pwm <pin> off");
 
-    u32 channel = pwmChannel(pin);
-    if (channel == PWM_CHANNELS) {
-        bool busy[PWM_CHANNELS + 1] = {};
-        for (u32 other = 0; other < 34; other++) {
-            if (GpioDriver::isOutputCapable(other)) busy[pwmChannel(other)] = true;
-        }
-        for (channel = 0; channel < PWM_CHANNELS && busy[channel]; channel++) {
-        }
-        if (channel == PWM_CHANNELS) return fail("pwm", "4 pins at most; turn one off first");
-    }
-    if ((readReg32(DPORT_PERIP_CLK_EN_REG) & DPORT_LEDC_BIT) == 0) {
-        setRegBits(DPORT_PERIP_CLK_EN_REG, DPORT_LEDC_BIT);
-        clearRegBits(DPORT_PERIP_RST_EN_REG, DPORT_LEDC_BIT);
-    }
-    /* the finest resolution whose divider (with 8 fraction bits) still fits */
-    u32 bits = 20;
-    while ((APB_CLK_FREQ_HZ >> (bits - 8)) / hertz < 256) bits--;
-    u32 timer = (APB_CLK_FREQ_HZ >> (bits - 8)) / hertz << 5 | bits | PWM_TIMER_APB_BIT;
-    writeReg32(PWM_TIMER_REG(channel), timer | PWM_TIMER_RESET_BIT);
-    writeReg32(PWM_TIMER_REG(channel), timer);
-    writeReg32(PWM_HPOINT_REG(channel), 0);
-    writeReg32(PWM_DUTY_REG(channel), ((1u << bits) * permille / 1000) << 4);
-    writeReg32(PWM_CONF0_REG(channel), channel | PWM_OUTPUT_ON_BIT);
-    writeReg32(PWM_CONF1_REG(channel), PWM_DUTY_START_BIT | PWM_DUTY_INCREASE_BIT | 1u << 20 | 1u << 10);
-    if (pwmChannel(pin) != channel) GpioDriver::write(pin, false); /* makes it an output */
-    writeReg32(GPIO_FUNC_OUT_SEL_CFG_REG(pin), (PWM_SIGNAL + channel) | PWM_ENABLE_FROM_GPIO);
+    const char* problem = setPwm(pin, hertz, permille);
+    if (problem != nullptr) fail("pwm", problem);
 }
 
 /* ------------------------------------------------------------------- I2C */
@@ -287,11 +308,8 @@ void cmdI2cSet(u32, char* argv[]) {
 
 /* ------------------------------------------------------------------ chip */
 
-/**
- * @brief sensors command: temperature inside the chip.
- * @author Érick Radmann
- */
-void cmdSensors(u32, char*[]) {
+s32 chipTemperature() {
+    MutexGuard guard(hardware);
     u32 powerBefore = readReg32(SENS_SAR_MEAS_WAIT2_REG);
     setRegBits(SENS_SAR_MEAS_WAIT2_REG, SENS_FORCE_XPD_SAR_ON);
     u32 control = readReg32(SENS_SAR_TSENS_CTRL_REG) & ~(0xFFu << 16 | SENS_TSENS_POWER_UP_BIT | SENS_TSENS_DUMP_OUT_BIT);
@@ -305,8 +323,17 @@ void cmdSensors(u32, char*[]) {
     writeReg32(SENS_SAR_TSENS_CTRL_REG, control);
     writeReg32(SENS_SAR_MEAS_WAIT2_REG, powerBefore);
     /* chips without the sensor always answer 128 */
-    if (fahrenheit == 128 || fahrenheit < 32) return fail("sensors", "this chip has no working temperature sensor");
-    outField("Chip temperature: ", (fahrenheit - 32) * 5 / 9, " C (not calibrated, can be 10 C off)");
+    return fahrenheit == 128 || fahrenheit < 32 ? -1 : (s32)(fahrenheit - 32) * 5 / 9;
+}
+
+/**
+ * @brief sensors command: temperature inside the chip.
+ * @author Érick Radmann
+ */
+void cmdSensors(u32, char*[]) {
+    s32 celsius = chipTemperature();
+    if (celsius < 0) return fail("sensors", "this chip has no working temperature sensor");
+    outField("Chip temperature: ", (u32)celsius, " C (not calibrated, can be 10 C off)");
 }
 
 /**

@@ -19,8 +19,6 @@
 #define HASH_BYTES      32u
 #define ARGON_BLOCKS    8u  /* KB of memory: the least it accepts, because there is little when the radio is busy */
 #define ARGON_PASSES    24u /* makes one check take about a third of a second */
-#define PASSWORD_MIN    8u
-#define PASSWORD_MAX    64u
 #define TRIES           3u
 #define DELAY_LAST_MS   30000u
 #define SUDO_MEMORY_MS  300000u
@@ -47,16 +45,7 @@ static u32 sudoAt;
 
 /* --------------------------------------------------------------- passwords */
 
-/**
- * @brief Reads bytes written in hexadecimal.
- * @param text digits
- * @param length characters available
- * @param bytes receives them
- * @param count bytes wanted
- * @return false if there are not enough digits
- * @author Érick Radmann
- */
-static bool readHex(const u8* text, u32 length, u8* bytes, u32 count) {
+bool readHex(const u8* text, u32 length, u8* bytes, u32 count) {
     if (length < 2 * count) return false;
     for (u32 i = 0; i < 2 * count; i++) {
         u8 c = text[i];
@@ -284,6 +273,24 @@ void cmdSudo(u32 argc, char* argv[]) {
     base = baseBefore;
 }
 
+bool readNewPassword(const char* cmd, char password[PASSWORD_MAX + 1]) {
+    char again[PASSWORD_MAX + 1];
+    if (!readSecret("New password: ", password, PASSWORD_MAX + 1)) return false;
+    const char* problem = strLength(password) < PASSWORD_MIN ? "it must have at least 8 characters" : nullptr;
+    if (problem == nullptr) {
+        bool isRead = readSecret("Type it again: ", again, sizeof(again));
+        if (isRead && strEqual(password, again)) {
+            crypto_wipe(again, sizeof(again));
+            return true;
+        }
+        crypto_wipe(again, sizeof(again));
+        if (isRead) problem = "they are different, nothing was changed";
+    }
+    crypto_wipe(password, PASSWORD_MAX + 1);
+    if (problem != nullptr) fail(cmd, problem);
+    return false;
+}
+
 /**
  * @brief passwd command: sets, changes or removes (-d) a password.
  * @param argc number of arguments, counting the command name
@@ -303,13 +310,8 @@ void cmdPasswd(u32 argc, char* argv[]) {
     for (u8 i = 0; i < USERS; i++) lines[i] = readShadow(i);
     lines[user] = {};
     if (flags == 0) {
-        char password[PASSWORD_MAX + 1], again[PASSWORD_MAX + 1];
-        if (!readSecret("New password: ", password, sizeof(password))) return;
-        if (strLength(password) < PASSWORD_MIN) return fail("passwd", "it must have at least 8 characters");
-        if (!readSecret("Type it again: ", again, sizeof(again))) return;
-        bool isSame = strEqual(password, again);
-        crypto_wipe(again, sizeof(again));
-        if (!isSame) return fail("passwd", "they are different, nothing was changed");
+        char password[PASSWORD_MAX + 1];
+        if (!readNewPassword("passwd", password)) return;
         u8 noise[32];
         Random::noise(noise);
         for (u32 i = 0; i < SALT_BYTES; i++) lines[user].salt[i] = noise[i];

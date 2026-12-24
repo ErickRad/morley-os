@@ -11,6 +11,7 @@
 #include "random.h"
 #include "scheduler.h"
 #include "station.h"
+#include "web.h"
 
 #define TYPE_IPV4 0x0800u
 #define TYPE_ARP  0x0806u
@@ -231,6 +232,7 @@ static const u8* route(u32 destination) {
 #define RETRIES       10u /* about 30 s, enough for the radio to join again */
 #define SYN_RETRIES   4u
 #define SYN_KEEP_MS   1000u
+#define GOODBYE_MS    1500u
 #define REQUEST_KEEP_MS 3000u /* a client asks again before this */
 #define CLOSE_LIMIT_MS 10000u
 #define ROUTE_LIMIT_MS 3000u
@@ -277,6 +279,7 @@ struct Connection {
     u32 opened, closed;           /* ticks */
 
     bool allocate();
+    bool isFree() const;
     u32 room() const;
     void sendSegment(u32 number, u32 flags, u32 length);
     void drop();
@@ -290,15 +293,27 @@ struct Connection {
     void poll();
 };
 
-/* the first one serves SSH clients, the others belong to the commands; one of those may still be saying goodbye */
-static Connection connections[3];
-static Connection& sshPort = connections[0];
+/**
+ * @brief Port that accepts clients, one at a time. The connection at the same position belongs to it.
+ * @author Érick Radmann
+ */
+struct Listener {
+    u32 port;
+    volatile bool isOn;
 
-/* last request that arrived while the port was busy, answered when it is free */
-static bool requestWaits;
-static u8 requestHardware[6];
-static u32 requestAddress, requestTick;
-static u8 request[60];               /* the largest TCP header */
+    /* last request that arrived while the port was busy, answered when it is free */
+    bool requestWaits;
+    u8 hardware[6];
+    u32 address, tick;
+    u8 request[60];               /* the largest TCP header */
+};
+
+#define LISTENERS 3u
+static Listener listeners[LISTENERS] = { { Ip::PORT, true, false, {}, 0, 0, {} }, { Web::PORT, false, false, {}, 0, 0, {} },
+                                         { Web::OLD_PORT, false, false, {}, 0, 0, {} } };
+
+/* the first ones serve the listeners, the others belong to the commands; one of those may still be saying goodbye */
+static Connection connections[LISTENERS + 2];
 
 /**
  * @brief Compares sequence numbers, which wrap around.
@@ -462,7 +477,7 @@ u32 Connection::begin(const u8* hardware, u32 address, u32 port) {
  */
 void Connection::open(const u8* hardware, u32 address, const u8* t, u32 header) {
     begin(hardware, address, read16(t));
-    ownPort = Ip::PORT;
+    ownPort = read16(t + 2);
     expected = read32(t + 4) + 1;
     peerWindow = read16(t + 14);
     readSegmentSize(t, header);
@@ -583,6 +598,36 @@ void Connection::receive(const u8* hardware, const u8* t, u32 header, u32 length
 }
 
 /**
+ * @brief Tells whether a listener can give this connection to another client.
+ * @return true if so
+ * @author Érick Radmann
+ */
+bool Connection::isFree() const {
+    u32 now = Scheduler::currentTick(), arrived = oldest - firstNumber;
+    if (state == Tcp::Closed) return !taken;
+    if (state == Tcp::Received) return now - opened > SYN_KEEP_MS;
+    /* this side's goodbye is repeated for a while: without it the client would keep waiting for more data */
+    return closing && (arrived > outWritten || (arrived == outWritten && now - closed > GOODBYE_MS));
+}
+
+/**
+ * @brief Answers the requests that arrived while the ports were busy, if they are free now.
+ * @author Érick Radmann
+ */
+static void serveWaiting() {
+    for (u32 i = 0; i < LISTENERS; i++) {
+        Listener& l = listeners[i];
+        Connection& c = connections[i];
+        if (!l.isOn && c.state != Tcp::Closed) c.drop();
+        if (!l.isOn || Scheduler::currentTick() - l.tick > REQUEST_KEEP_MS) l.requestWaits = false;
+        if (l.requestWaits && c.isFree() && c.allocate()) {
+            l.requestWaits = false;
+            c.open(l.hardware, l.address, l.request, (l.request[12] >> 4) * 4u);
+        }
+    }
+}
+
+/**
  * @brief Handles a TCP segment.
  * @param hardware hardware address of the sender
  * @param address sender
@@ -596,26 +641,28 @@ static void receiveTcp(const u8* hardware, u32 address, const u8* t, u32 length)
     if (header < TCP_HEADER || header > length) return;
     u32 flags = t[13];
     length -= header;
+    serveWaiting(); /* who asked before goes first */
     for (Connection& c : connections) {
         if (c.state != Tcp::Closed && address == c.peerAddress && read16(t) == c.peerPort && read16(t + 2) == c.ownPort) {
             return c.receive(hardware, t, header, length);
         }
     }
 
-    bool isRequest = (flags & (FLAG_SYN | FLAG_ACK | FLAG_RST | FLAG_FIN)) == FLAG_SYN && read16(t + 2) == Ip::PORT;
+    u32 i = 0;
+    while (i < LISTENERS && (!listeners[i].isOn || listeners[i].port != read16(t + 2))) i++;
+    bool isRequest = (flags & (FLAG_SYN | FLAG_ACK | FLAG_RST | FLAG_FIN)) == FLAG_SYN && i < LISTENERS;
     if (!isRequest) return refuse(hardware, address, t, length + ((flags & FLAG_SYN) != 0) + ((flags & FLAG_FIN) != 0));
-    u32 now = Scheduler::currentTick();
-    bool isFree = (sshPort.state == Tcp::Closed && !sshPort.taken) ||
-                  (sshPort.state == Tcp::Received && now - sshPort.opened > SYN_KEEP_MS) ||
-                  (sshPort.closing && sshPort.oldest - sshPort.firstNumber >= sshPort.outWritten); /* only the goodbye is missing */
-    requestWaits = !isFree;
-    if (isFree && !sshPort.allocate()) return; /* the client asks again */
-    if (isFree) return sshPort.open(hardware, address, t, header);
+    Listener& l = listeners[i];
+    Connection& c = connections[i];
+    bool isFree = c.isFree();
+    l.requestWaits = !isFree;
+    if (isFree && !c.allocate()) return; /* the client asks again */
+    if (isFree) return c.open(hardware, address, t, header);
     /* refusing would also reject whoever comes right after a client whose goodbye got lost */
-    copy(requestHardware, hardware, 6);
-    requestAddress = address;
-    requestTick = now;
-    copy(request, t, header);
+    copy(l.hardware, hardware, 6);
+    l.address = address;
+    l.tick = Scheduler::currentTick();
+    copy(l.request, t, header);
 }
 
 /**
@@ -708,18 +755,27 @@ void Connection::poll() {
  * @author Érick Radmann
  */
 static void pollTcp() {
-    if (requestWaits && Scheduler::currentTick() - requestTick > REQUEST_KEEP_MS) requestWaits = false;
-    if (requestWaits && sshPort.state == Tcp::Closed && !sshPort.taken && sshPort.allocate()) {
-        requestWaits = false;
-        sshPort.open(requestHardware, requestAddress, request, (request[12] >> 4) * 4u);
-    }
+    serveWaiting();
     for (Connection& c : connections) c.poll();
 }
 
-Connection* Ip::accept() {
-    if (sshPort.taken || sshPort.closing || sshPort.state != Tcp::Open) return nullptr;
-    sshPort.taken = true;
-    return &sshPort;
+void Ip::listenToWeb(bool on) { listeners[1].isOn = listeners[2].isOn = on; }
+
+bool Ip::isWebWanted() {
+    for (u32 i = 1; i < LISTENERS; i++) {
+        const Connection& c = connections[i];
+        if (listeners[i].requestWaits || (c.state == Tcp::Open && !c.taken && !c.closing)) return true;
+    }
+    return false;
+}
+
+Connection* Ip::accept(u32 port) {
+    u32 i = 0;
+    while (listeners[i].port != port) i++;
+    Connection& c = connections[i];
+    if (c.taken || c.closing || c.state != Tcp::Open) return nullptr;
+    c.taken = true;
+    return &c;
 }
 
 bool Ip::isOpen(const Connection* c) { return c->state == Tcp::Open && !(c->peerFinished && c->inWritten == c->inRead); }
@@ -752,9 +808,10 @@ void Ip::write(Connection* c, const u8* data, u32 length) {
 }
 
 Connection* Ip::dial(u32 address, u32 port) {
-    for (Connection& c : connections) {
+    for (u32 i = LISTENERS; i < sizeof(connections) / sizeof(connections[0]); i++) {
+        Connection& c = connections[i];
         /* the network thread only returns the memory after it is done with the connection */
-        if (&c == &sshPort || c.taken || c.inData != nullptr || c.state != Tcp::Closed) continue;
+        if (c.taken || c.inData != nullptr || c.state != Tcp::Closed) continue;
         c.taken = true; /* first: the network thread frees the memory of connections without a user */
         if (!c.allocate()) {
             c.taken = false;

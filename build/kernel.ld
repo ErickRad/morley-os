@@ -79,6 +79,9 @@ SECTIONS
         *net/sshServer.o(.rodata .rodata.*)
         *net/dns.o(.rodata .rodata.*)
         *net/bluetooth.o(.rodata .rodata.*)
+        *net/web.o(.rodata .rodata.*)
+        *net/tls.o(.rodata .rodata.*)
+        *crypto/p256.o(.rodata .rodata.*)
         *drivers/i2cDriver.o(.rodata .rodata.*)
         *monocypher*.o(.rodata .rodata.*)
         . = ALIGN(4);
@@ -90,6 +93,9 @@ SECTIONS
         *net/sshServer.o(.literal .literal.* .text .text.*)
         *net/dns.o(.literal .literal.* .text .text.*)
         *net/bluetooth.o(.literal .literal.* .text .text.*)
+        *net/web.o(.literal .literal.* .text .text.*)
+        *net/tls.o(.literal .literal.* .text .text.*)
+        *crypto/p256.o(.literal .literal.* .text .text.*)
         *drivers/i2cDriver.o(.literal .literal.* .text .text.*)
         . = ALIGN(4);
     } > flash_code

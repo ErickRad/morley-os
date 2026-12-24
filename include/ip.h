@@ -167,15 +167,30 @@ public:
     static Dial dialState(const Connection* c);
 
     /**
+     * @brief Opens or closes the ports of the web page; the one of SSH is always open.
+     * @param on true to accept clients
+     * @author Érick Radmann
+     */
+    static void listenToWeb(bool on);
+
+    /**
+     * @brief Tells whether a client waits for a port of the web page.
+     * @return true if so
+     * @author Érick Radmann
+     */
+    static bool isWebWanted();
+
+    /**
      * @brief Takes the connection of a client that is waiting.
+     * @param port PORT, Web::PORT or Web::OLD_PORT
      * @return connection, or nullptr if there is none
      * @author Érick Radmann
      */
-    static Connection* accept();
+    static Connection* accept(u32 port = PORT);
 
     /**
      * @brief Lists the connections.
-     * @param index position, from 0 (the SSH client)
+     * @param index position, from 0 (the SSH client; 1 and 2 are those of the web page)
      * @param peer receives the two ends
      * @return false after the last position
      * @author Érick Radmann
