@@ -32,7 +32,8 @@ the kernel runs them from there.
   directly from flash through the cache (`kernel/programs.cpp`), so RAM only holds the
   kernel and the data of what is running. 1.7 MB is free for new commands.
 - Own heap allocator (free list, first fit, merging of free blocks) in
-  `kernel/kernelHeap.cpp`, over the 238 KB that the kernel does not use, in three regions.
+  `kernel/kernelHeap.cpp`, over the 281 KB that the kernel does not use, in several regions. What is not in use
+  (radio, SSH session, web page, Bluetooth) takes no memory.
 - In-memory file system with directories, files and relative or absolute paths
   in `fs/vfs.cpp`.
 - **Interactive shell on UART0** (115200 baud) with more than 120 commands, named and
@@ -51,6 +52,8 @@ the kernel runs them from there.
   looks up names, pings, downloads and serves SSH, with Morley's own WPA2, IP and TCP code (see below).
 - **Bluetooth Low Energy**: SSH without a network or cable, and a scan of the devices
   around, at the same time as the Wi-Fi (see below).
+- **Web page** to see the board and control the pins you choose from a phone, with
+  HTTPS and a password (see below).
 - **SSH server** on the chip itself, over Wi-Fi, Bluetooth or the serial port (see below).
 - Timer driver (Timer Groups 0 and 1) that generates the scheduler tick on each
   core.
@@ -128,7 +131,7 @@ replaces the bootloader of any project already on the board.**
 | Users      | `sudo su passwd whoami id who` |
 | Tasks      | `selftest ps top kill pkill pgrep renice run sh time watch xargs sleep test true false` |
 | Hardware   | `gpio blink led adc pwm i2cdetect i2cget i2cset sensors lshw lscpu nproc arch lsblk mount free peek poke random` |
-| Network    | `wifi bluetooth ping traceroute host nslookup wget curl nc ntpdate ifconfig ip route arp netstat ss hostname sshd` |
+| Network    | `wifi bluetooth web ping traceroute host nslookup wget curl nc ntpdate ifconfig ip route arp netstat ss hostname sshd` |
 | System     | `ai date uptime uname dmesg logger history help man which clear exit reboot poweroff halt panic` |
 
 ```
@@ -146,8 +149,8 @@ nano start.sh; sh start.sh      # one command per line, # starts a comment
   ordinary user, and `exit` goes back.
 - `sed` replaces plain text (no regular expressions). The shell has no variables, no
   `*` in names, no `<` and no `&`; `blink` and `run` are the tasks for the background.
-- Files, downloads and command output live in RAM: about 205 KB in total,
-  or 170 KB with the Bluetooth on. `ai` takes up to 115 KB of it while it writes, less with a small `-n`.
+- Files, downloads and command output live in RAM: about 245 KB in total,
+  or 200 KB with the Bluetooth on. An SSH session takes 18 KB while it is open. `ai` takes up to 115 KB of it while it writes, less with a small `-n`.
 - PWM works on up to 4 pins at a time. The temperature of `sensors` is not calibrated.
 
 ## Local AI
@@ -223,7 +226,7 @@ ssh -o ProxyCommand="tools/morley-ssh.py --bluetooth" root@morley
 ```
 
 - **Wi-Fi and Bluetooth work at the same time.** They share one antenna: the Bluetooth has
-  priority and the Wi-Fi takes it only to transmit. The two together leave about 170 KB of
+  priority and the Wi-Fi takes it only to transmit. The two together leave about 200 KB of
   memory. It uses the same module as the Wi-Fi (`make flash-radio`). After a reboot the
   Bluetooth is off.
 - Connecting takes about 1.3 seconds and files come at about 40 KB/s. One PC at a time.
@@ -277,6 +280,61 @@ tools/morley-ssh.py --listen 0.0.0.0:2222                      # accept the netw
 - Always use `morley-ssh.py`, not a generic relay such as `socat`: it cuts the
   client off before the serial port becomes a console again.
 
+## Web page
+
+Shows the state of the board (memory, signal, temperature, tasks, analog inputs) and controls
+pins, from any browser in the same network. It is off until you set it up:
+
+```
+web password            # its own password, not the one of root
+web pins 2,4,18         # the only pins the page may show or change; none by default
+web on                  # shows the address; stays on after a reboot
+web status
+web off
+```
+
+A pin that is allowed can be turned on and off or make a square wave (PWM). GPIO 34 to 39
+are inputs, and only show their state; their voltage appears without being allowed.
+
+- **It uses HTTPS** (TLS 1.3); `http://` only sends the browser there. Nobody but the board vouches for
+  its certificate, so the browser shows a warning the first time. Compare the SHA-256 fingerprint in
+  the details of the certificate with the one of `web status`, and only then accept it: if they are
+  different, someone is in the middle. The certificate changes if the address of the board changes.
+- **The password never travels**, not even encrypted: every request is signed with a key derived from
+  it and numbered. Still, accepting a false certificate would let someone replace the page and
+  receive what you type.
+- The TLS code was written for this project, checked against OpenSSL and Chrome, and **has not been
+  audited by others**: do not expose it to the internet.
+- It takes about 6 KB of memory while on, and 14 KB more while a page is open. One connection is
+  served at a time; with several pages open they take turns.
+
+Programs can use the same interface. `GET /api/hello` gives a salt and a session; the other
+requests are `GET /api/state`, `POST /api/pin?n=4&v=1` and `POST /api/pwm?n=4&hz=50&on=75`
+(on for 75 thousandths of the time):
+
+```python
+import hashlib, hmac, json, ssl, urllib.request
+
+address = "192.168.1.50"
+certificate = ssl.get_server_certificate((address, 443))  # compare its fingerprint once, and keep it in a file
+trust = ssl.create_default_context(cadata=certificate)
+
+def ask(method, path, **headers):
+    request = urllib.request.Request(f"https://{address}{path}", method=method, headers=headers)
+    return json.load(urllib.request.urlopen(request, context=trust))
+
+hello = ask("GET", "/api/hello")
+key = hashlib.pbkdf2_hmac("sha256", b"the password", bytes.fromhex(hello["salt"]), 10000)
+
+def call(number, method, path):  # number: 1, 2, 3...
+    head = f"{hello['session']} {number} "
+    signature = hmac.new(key, (head + method + " " + path).encode(), "sha256").hexdigest()
+    return ask(method, path, **{"X-Morley": head + signature})
+
+call(1, "POST", "/api/pin?n=4&v=1")
+print(call(2, "GET", "/api/state"))
+```
+
 ## Security
 
 Morley comes **without passwords**: the serial console opens as root, and `su` and `sudo`
@@ -291,6 +349,7 @@ passwd -d root        # removes it again
 - `sudo` asks for the password of the user, or of root if the user has none, and remembers
   it for 5 minutes; `dmesg | grep sudo` shows its use. Wrong passwords make the next
   attempt wait longer, up to 30 seconds.
+- `/etc/web` keeps the key of the web page and only root reads it; whoever reads it can use the page.
 - `/etc/shadow` keeps only a salted Argon2id hash, and only root reads it. It uses 8 KB of
   memory, far less than on a PC: choose a long password.
 - SSH uses keys, never these passwords. An authorized root key still enters if you forget them.
@@ -311,15 +370,15 @@ What it does **not** protect from:
 Tested on a DevKit V1 (ESP32-D0WD-V3 rev 3.1) at 240 MHz: boot, UART shell,
 1000 Hz tick and preemptive threads on both cores (TG0 on core 0, TG1 on core 1),
 GPIO, analog inputs, PWM, booting from flash, programs and files in flash, SSH, the
-language model, Wi-Fi, access to the Internet and Bluetooth. I2C was tested against a simulated
+language model, Wi-Fi, access to the Internet, Bluetooth and the web page. I2C was tested against a simulated
 device and an empty bus, not yet with a real device.
 
-- `make test` runs the tests of the PC: LED patterns, I2C, heap, network and Bluetooth.
+- `make test` runs the tests of the PC: LED patterns, I2C, heap, cryptography, network and Bluetooth.
 - `make test-board` tries the commands on the board through the serial port.
 
 ## Known limitations
 
-- There is no HTTPS. The radio sends at 6 to 48 Mbit/s, with the power measured at boot: it is
+- `wget` and `curl` have no HTTPS; only the web page does. The radio sends at 6 to 48 Mbit/s, with the power measured at boot: it is
   not corrected as the chip heats up.
 - There is no USB: the ESP32 has no USB controller (nor xHCI). The connector of the
   board goes to a separate chip that only converts USB to serial.
