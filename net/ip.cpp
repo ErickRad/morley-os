@@ -666,6 +666,9 @@ void Connection::poll() {
         return;
     }
 
+    /* sending may wait for the radio, and meanwhile the user writes more and closes: what is seen as the end must not change */
+    bool isEnding = closing;
+    publish();
     u32 end = firstNumber + outWritten;
     while (before(next, end)) {
         u32 waiting = next - oldest;
@@ -685,13 +688,13 @@ void Connection::poll() {
         next += length;
         if (before(highest, next)) highest = next;
     }
-    if (closing && next == end) {
+    if (isEnding && next == end) {
         if (next == oldest) timer = now;
         sendSegment(next, FLAG_FIN, 0);
         next++;
         if (before(highest, next)) highest = next;
     }
-    if (closing && ((oldest == end + 1 && peerFinished) || now - closed > CLOSE_LIMIT_MS)) {
+    if (isEnding && ((oldest == end + 1 && peerFinished) || now - closed > CLOSE_LIMIT_MS)) {
         if (answerDue) sendSegment(next, 0, 0);
         return drop();
     }
