@@ -39,6 +39,16 @@ int main() {
     for (u8* p : small) kernelHeapFree(p);
     for (const HeapPlace& place : places) kernelHeapFree((u8*)(unsigned long)place.start);
     assert(kernelHeapFreeBytes() == whole && kernelHeapUsedBytes() == 0);
+    for (u32 round = 0; round < 3000; round++) { /* not even a few bytes may be left between a block and a place */
+        u8* blocks[40];
+        for (u8*& p : blocks) {
+            p = kernelHeapAlloc(1 + rand() % 900, 4);
+            if (rand() % 4 == 0) kernelHeapResize(p, 1 + rand() % 1500);
+        }
+        for (const HeapPlace& place : places) assert(kernelHeapTake(&place));
+        for (const HeapPlace& place : places) kernelHeapFree((u8*)(unsigned long)place.start);
+        for (u8* p : blocks) kernelHeapFree(p);
+    }
     u8 *lent = kernelHeapBorrow(8192), *second = kernelHeapBorrow(8192);
     assert((u32)(unsigned long)lent < places[0].end && (u32)(unsigned long)second < places[1].start);
     kernelHeapFree(lent), kernelHeapFree(second);

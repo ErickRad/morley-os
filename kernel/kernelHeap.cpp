@@ -73,6 +73,20 @@ extern "C" void kernelHeapAvoid(const HeapPlace* places, u32 count) {
 }
 
 /**
+ * @brief Tells whether a block would prevent a place from being taken.
+ * @param start address of the data
+ * @param size bytes
+ * @param place place
+ * @return true if so
+ * @author Érick Radmann
+ */
+static bool disturbs(u32 start, u32 size, const HeapPlace& place) {
+    /* the header of the place goes right before it; if there is more room, it must be enough for a free block */
+    u32 limit = place.start - HEAP_HEADER_SIZE;
+    return start < place.end && start + size != limit && start + size + HEAP_HEADER_SIZE > limit;
+}
+
+/**
  * @brief Divides a block in two; the second one is free.
  * @param block heap block, larger than size + HEAP_HEADER_SIZE
  * @param size bytes that remain in the first one
@@ -147,7 +161,7 @@ static u8* allocate(u32 size, u32 alignment, u32 count) {
             u32 first = (u32)block + HEAP_HEADER_SIZE, data = first;
             u32 start = alignUp(first, alignment);
             for (u32 i = 0; i < count; i++) {
-                if (start >= avoided[i].end || start + size + HEAP_HEADER_SIZE <= avoided[i].start) continue;
+                if (!disturbs(start, size, avoided[i])) continue;
                 data = start = alignUp(avoided[i].end + HEAP_HEADER_SIZE, alignment < 16 ? 16 : alignment);
             }
             if (start + size > first + block->size) continue;
@@ -191,6 +205,9 @@ extern "C" bool kernelHeapResize(u8* ptr, u32 size) {
     u32 before = block->size;
     u32 available = before + (canGrow(block) ? HEAP_HEADER_SIZE + block->next->size : 0);
     if (available < size) return false;
+    for (u32 i = 0; i < avoidedCount; i++) { /* the caller moves to another block instead */
+        if (disturbs((u32)ptr, size, avoided[i]) && !disturbs((u32)ptr, before, avoided[i])) return false;
+    }
     tryCoalesceWithNext(block);
     split(block, size);
     totalUsed += block->size - before;
